@@ -1,0 +1,38 @@
+[
+  {
+    "id": "demo-01",
+    "question": "In which city was the author of The Glass Shore born?",
+    "passages": [
+      {"id": "p8", "title": "River Glass", "text": "Mira Reed set her novel River Glass in Dublin."},
+      {"id": "p2", "title": "Mira Lane", "text": "Born in Lima, Peru, Mira Lane moved to Toronto at age ten."},
+      {"id": "p4", "title": "Shore Press", "text": "Shore Press opened a bookstore in Glasgow."},
+      {"id": "p9", "title": "The Glass Shore", "text": "Mira Lane wrote the novel The Glass Shore in 1998."},
+      {"id": "p1", "title": "Glass Coast", "text": "Glass Coast author Dana Park was born in Seoul."},
+      {"id": "p6", "title": "The Glass Shore on stage", "text": "A stage adaptation premiered in Boston."}
+    ]
+  },
+  {
+    "id": "demo-02",
+    "question": "Which river runs through the city where the director of Quiet Rails studied film?",
+    "passages": [
+      {"id": "p5", "title": "Tomas Vale", "text": "Tomas Vale studied film in Prague before moving to Warsaw."},
+      {"id": "p1", "title": "Quiet Roads", "text": "The director of Quiet Roads studied film in Berlin."},
+      {"id": "p3", "title": "Warsaw", "text": "The Vistula runs through Warsaw."},
+      {"id": "p7", "title": "Quiet Rails", "text": "Tomas Vale directed Quiet Rails, a documentary about night trains."},
+      {"id": "p6", "title": "Berlin", "text": "The Spree flows through central Berlin."},
+      {"id": "p2", "title": "Prague", "text": "The Vltava River runs through Prague."}
+    ]
+  },
+  {
+    "id": "demo-03",
+    "question": "What is the capital of the country where the designer of the Ember Bridge earned her degree?",
+    "passages": [
+      {"id": "p3", "title": "Finland", "text": "Helsinki is the capital of Finland."},
+      {"id": "p6", "title": "Ember Bridge", "text": "The Ember Bridge was designed by engineer Sara West."},
+      {"id": "p8", "title": "Norway", "text": "The capital of Norway is Oslo."},
+      {"id": "p1", "title": "North Sound College", "text": "North Sound College is located in Turku, Finland."},
+      {"id": "p4", "title": "Ember Tunnel", "text": "The designer of Ember Tunnel earned a degree in Norway."},
+      {"id": "p2", "title": "Sara West", "text": "Sara West earned her engineering degree at North Sound College."}
+    ]
+  }
+]

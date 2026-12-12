@@ -1,12 +1,5 @@
-# Gemini API and local configuration
-google-genai>=1.0
-python-dotenv>=1.0
-
-# MuSiQue loading and BM25 retrieval
-datasets>=3.0
+google-genai==3.9.0
+python-dotenv==1.2.4
 rank-bm25==0.2.2
-
-# Evaluation and figures
-numpy>=1.26
-pandas>=2.1
-matplotlib>=3.8
+numpy==2.3.5
+--only-binary=cryptography

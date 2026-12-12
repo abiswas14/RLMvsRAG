@@ -5,78 +5,103 @@ Aalif Biswas, Brandon Nunez, Ifaz Howlader
 
 How does adding irrelevant passages affect multi-hop question answering when single-pass RAG, iterative RAG, and a recursive language model (RLM) share the same token budget?
 
-The proposal pilot tested single-pass RAG on five two-hop questions. This repository defines the plan for the larger comparison. The modules below are planned work.
+**Phase 0** provides offline fixtures, BM25, scoring and a shared Gemini client. All three methods intentionally raise `NotImplementedError`. The proposal pilot used only five two-hop questions. Its implementation is absent here. This project varies candidate corpus noise. The number of tokens that actually reaches the model can differ by method.
 
-## Getting started
+## Setup
 
-Use Python 3.11. From the repository root on macOS or Linux, run
+Use Python 3.11 from the repository root. On macOS or Linux run
 
 ```bash
-python3.11 -m venv .venv
-source .venv/bin/activate
+python3.11 -m venv .venv311
+source .venv311/bin/activate
 python -m pip install -r requirements.txt
 python -m pip check
+python -m unittest discover -s tests -v
 ```
 
-On Windows PowerShell, use `py -3.11 -m venv .venv` and `.venv\Scripts\Activate.ps1`, then run the same two pip commands.
+On Windows PowerShell use `py -3.11 -m venv .venv311` and `.venv311\Scripts\Activate.ps1`, then run the same pip and unittest commands. Requirements cover Phase 0 only. The binary wheel requirement avoids a local Rust build for cryptography.
 
-Add `.env`, `.venv/`, and `__pycache__/` to `.gitignore` before creating a local `.env`. Each teammate should use their own [Gemini API key](https://aistudio.google.com/apikey). Commit only a blank key in `.env.example`.
+No key is needed for tests, scoring or retrieval. Only for a later live pilot, copy `.env.example` to `.env` and set your own [Gemini API key](https://aistudio.google.com/apikey). Shell variables take precedence. Keep secrets local. The first real `generate` can incur charges.
 
-```dotenv
-GEMINI_API_KEY=
-GEMINI_MODEL=gemini-3.5-flash-lite
+## Working in parallel
+
+Once the shared commit lands on main, start from updated main with `git switch -c BRANCH` or merge main into your existing branch. Add method-specific tests using a mocked client and open a PR against main. Coordinate changes to shared interfaces first.
+
+| Branch | Work after Phase 0 |
+| --- | --- |
+| `single-rag` (Aalif) | Own future `prepare_dataset.py` and saved conditions. In `methods/single_rag.py`, rank the original question, select five passages and make one final call. |
+| `iterative-rag` | In `methods/iterative_rag.py`, reuse one BM25 index, generate follow-up queries from previous evidence, bound iterations and save budget for a final call. |
+| `rlm` | In `methods/rlm.py`, isolate Python execution, limit time and depth, and pass the same run to every child. Serialize model requests. Never expose keys, files or labels to generated code. |
+
+The iterative and recursive methods will be project adaptations of the cited work. No full dataset builder, runner, analysis or live experiments are included yet.
+
+## Input and retrieval
+
+`data/sample.json` is a list of three fictional examples with six passages each. The evaluator joins `data/sample_labels.json` by question ID. Labels contain `hops`, `answer`, `answer_aliases` and `supporting_ids`. Never pass labels, decompositions, hop counts or whole evaluation records to a method.
+
+Try this offline from the repository root in Python.
+
+```python
+import json
+from pathlib import Path
+from retriever import BM25Retriever
+
+examples = json.loads(Path("data/sample.json").read_text())
+row = examples[0]
+index = BM25Retriever(row["passages"])
+hits = index.retrieve(row["question"], k=5)
+print([p["id"] for p in hits])
 ```
 
-Dataset preparation and BM25 retrieval can run without an API key. The shared client will load the local settings with `python-dotenv`.
+Build one index per ordered candidate set. BM25Okapi uses case-folded Unicode word tokens from title and text, the same tokenizer for queries, and input order for ties. It returns up to k original passage dictionaries. Treat them as read-only.
 
-## Parallel development
+## Method contract
 
-Create each branch from the shared starting commit on `main`. Open a pull request when the method works on the sample.
-
-| Branch | Files | First deliverable |
-| --- | --- | --- |
-| `single-rag` (Aalif) | `prepare_dataset.py`, `data/sample.json`, `methods/single_rag.py` | Share two sample questions, then implement BM25 top-five retrieval and one answer call. |
-| `iterative-rag` | `methods/iterative_rag.py` | Use evidence from earlier BM25 results to generate follow-up queries. Stop when ready to answer or at the agreed limit. |
-| `rlm` | `methods/rlm.py` | Inspect passages in an isolated Python environment and use recursive calls on selected excerpts. Bound recursion depth and execution time. |
-
-Agree on one owner for each shared module before coding. All methods use `llm_client.py` for model calls and token accounting. The runner in `run_experiments.py` supplies inputs and saves results. Only `evaluate.py` needs access to gold labels.
-
-## Shared method interface
-
-Each method exports the same function. The example below is a synthetic fixture for local development.
+Each method exports exactly
 
 ```python
 def answer_question(question: str, passages: list[dict], token_budget: int = 8000) -> dict:
     ...
 ```
 
-```json
-{
-  "question": "Where was the author of The Glass Shore born?",
-  "passages": [
-    {"id": "p1", "title": "The Glass Shore", "text": "Mira Lane wrote The Glass Shore."},
-    {"id": "p2", "title": "River Glass", "text": "River Glass is set in Dublin."},
-    {"id": "p3", "title": "Mira Lane", "text": "Mira Lane was born in Lima."}
-  ]
-}
+Pass only the question string and ordered passages with string fields `id`, `title`, `text`. Start `run = GeminiRun(token_budget)` at method entry, before retrieval. Use `from llm_client import GeminiRun, RunError, BudgetExhausted`. Never create another run for a subcall.
+
+| Shared call | Meaning |
+| --- | --- |
+| `run.generate(prompt, passage_ids=ids, final=False) -> str` | Intermediate or child call. Supply the complete text, including any environment output or repeated evidence. |
+| `run.generate(prompt, passage_ids=ids, final=True) -> str` | Root final answer. The wrapper appends the shared concise-answer instruction and releases the reserve. |
+| `run.remaining` | Remaining allowance including the final reserve. |
+| `run.result(answer) -> dict` | Return this immediately after the final answer. |
+| `run.result() -> dict` | Return this on `RunError`. After an intermediate `BudgetExhausted`, a smaller final prompt may still fit. Catch that subclass first if attempting recovery. |
+
+Pass the IDs of **every passage whose content reaches the model** in each prompt, including excerpts, repeated text and recursive calls. Use an empty list for a prompt without passages. The client unions IDs from calls with responses. Local searches, programmatic scans, rejected prompts and mere ID lists do not count. Access measures exposure, not whether the model used the evidence.
+
+Required result fields are `answer` (string), `accessed_passages` (unique IDs), `total_tokens` (integer or null if unknown), `num_calls` (generation attempts including retries), `latency` (elapsed seconds), and `status` (`ok`, `budget_exhausted`, `error`). Preserve all extra fields, including settings, error type, known usage, overrun, count requests and per-attempt metadata.
+
+## Budget and errors
+
+`GeminiRun(token_budget=8000, *, model=None, max_output_tokens=512, final_reserve=1024, client=None)` uses [Gemini 3.5 Flash-Lite](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite), [minimal thinking](https://ai.google.dev/gemini-api/docs/thinking), one candidate and temperature 1.0. Use the same settings across methods. Inject a mock client for tests.
+
+- [Count tokens](https://ai.google.dev/gemini-api/docs/tokens) on each full prompt and reduce the output cap to fit. Count requests add latency but no generation calls. The intermediate reserve must cover both final input and output. Validate its size in the pilot.
+- Sum [provider totals](https://ai.google.dev/api/generate-content) once per response. Input, candidate and thought counts are diagnostics. Record any overrun without clipping and stop. Missing totals or ambiguous generation failures stop the run with unknown total and retain known usage.
+- Retry transient count errors and explicit generation rate limits twice with backoff. Treat rate-limit rejections as zero tokens. Do not replay ambiguous generation failures. Use one sequential run per question, method and condition.
+
+## Offline evaluation
+
+After a method returns, score outside the method using the matching label.
+
+```python
+from evaluate import evaluate_run, aggregate
+
+labels = json.loads(Path("data/sample_labels.json").read_text())
+# result is the method's return value for row
+scored = evaluate_run(result, labels[row["id"]])
+summary = aggregate([scored])  # supply all scored runs in the comparison group
 ```
 
-Example return value with illustrative usage counts
+`answer_f1(prediction, reference)` and `exact_match(prediction, reference)` follow the [MuSiQue answer scorer](https://github.com/StonyBrookNLP/musique/blob/main/metrics/answer.py). Lowercase, remove ASCII punctuation and English articles, then collapse whitespace. F1 counts repeated tokens. Take the best score per metric over the answer and aliases. Our `supporting_recall(accessed, supporting)` measures the fraction of unique gold IDs exposed, distinct from official supporting-fact prediction.
 
-```json
-{
-  "answer": "Lima",
-  "accessed_passages": ["p1", "p3"],
-  "total_tokens": 320,
-  "num_calls": 1,
-  "latency": 1.2,
-  "status": "ok"
-}
-```
-
-- Return a short answer and unique passage IDs whose text reached any model call, including recursive calls. Searching an index or scanning text in Python alone does not count.
-- Measure elapsed wall time in seconds. Sum token usage and model calls across the entire question, including repeated prompts and subcalls.
-- Use `ok`, `budget_exhausted`, or `error` for status. Keep failed runs in the logs. Return an empty answer if none was produced.
+Keep every run. Our primary summary scores failed or blank answers as zero F1 and EM, retains observed recall and costs, and separately reports error, API error, budget exhaustion and missing-answer rates. These flags can overlap. Only the token mean excludes unknown totals, with their count reported. Check infrastructure failures separately before drawing conclusions.
 
 ## Experiment plan
 
@@ -94,7 +119,7 @@ Example return value with illustrative usage counts
 3. Pilot all three methods on a separate small sample. Check that calls share one budget, reserve room for the final answer, and record any overruns. Confirm cost and runtime before the full run.
 4. Save one JSONL record per run under `results/`. Include the question ID, hop count, distractor count, method, model, seed, and returned fields. Keep reference answers, aliases, and supporting IDs in a separate evaluation file keyed by question ID.
 
-## Evaluation
+## Planned analysis
 
 Compare each method's change in mean answer F1 from 5 to 100 distractors on the same questions. Use paired bootstrap intervals by resampling question IDs together across methods and conditions.
 

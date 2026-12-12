@@ -1,0 +1,5 @@
+{
+  "demo-01": {"hops": 2, "answer": "Lima", "answer_aliases": ["Lima, Peru"], "supporting_ids": ["p9", "p2"]},
+  "demo-02": {"hops": 3, "answer": "Vltava", "answer_aliases": ["Vltava River", "Moldau"], "supporting_ids": ["p7", "p5", "p2"]},
+  "demo-03": {"hops": 4, "answer": "Helsinki", "answer_aliases": [], "supporting_ids": ["p6", "p2", "p1", "p3"]}
+}
