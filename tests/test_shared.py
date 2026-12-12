@@ -29,7 +29,7 @@ class SharedTests(unittest.TestCase):
                 self.assertTrue(all(p.values()))
 
     def test_stubs(self):
-        for method in (single_rag, iterative_rag, rlm):
+        for method in (iterative_rag, rlm):
             self.assertEqual(inspect.signature(method.answer_question),
                              inspect.signature(single_rag.answer_question))
             with self.assertRaises(NotImplementedError):

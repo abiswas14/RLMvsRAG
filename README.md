@@ -5,7 +5,7 @@ Aalif Biswas, Brandon Nunez, Ifaz Howlader
 
 How does adding irrelevant passages affect multi-hop question answering when single-pass RAG, iterative RAG, and a recursive language model (RLM) share the same token budget?
 
-**Phase 1** provides a reproducible dataset builder, offline fixtures, BM25, scoring and a shared Gemini client. All three methods intentionally raise `NotImplementedError`. The proposal pilot used only five two-hop questions. Its implementation is absent here. This project varies candidate corpus noise. The number of tokens that actually reaches the model can differ by method.
+**Phase 2** provides a reproducible dataset builder, offline fixtures, BM25, scoring and a shared Gemini client. Single-pass RAG is implemented. Iterative RAG and RLM remain stubs. The proposal pilot used only five two-hop questions. Its implementation is absent here. This project varies candidate corpus noise. The number of tokens that actually reaches the model can differ by method.
 
 ## Setup
 
@@ -85,6 +85,20 @@ print([p["id"] for p in hits])
 ```
 
 Build one index per ordered candidate set. BM25Okapi uses case-folded Unicode word tokens from title and text, the same tokenizer for queries, and input order for ties. It returns up to k original passage dictionaries. Treat them as read-only.
+
+## Single-pass RAG and offline retrieval
+
+After preparation, run `python evaluate_retrieval.py` to validate the data and
+rank all 600 instances using only the original question. The script prints mean
+per-instance supporting recall and full coverage by hop and distractor count.
+It writes ordered top-five IDs and missed support IDs to the ignored
+`results/bm25_top5.jsonl`. It never calls Gemini. Full coverage means every
+annotated support is in the top five. These statistics measure retrieval only.
+
+`methods.single_rag.answer_question` uses the same ranking and sends the five
+titles and texts in rank order for one final answer. This method requires a key
+and may incur charges. Its result includes `retrieved_passages` even when the
+budget prevents generation. Only `accessed_passages` counts for model exposure.
 
 ## Method contract
 
