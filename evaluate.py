@@ -54,11 +54,14 @@ def aggregate(rows: list[dict]) -> dict:
     if not rows:
         raise ValueError("No scored runs")
     known = [r["total_tokens"] for r in rows if r["total_tokens"] is not None]
+    calls = [r["num_calls"] for r in rows if r["num_calls"] is not None]
     return {
         "runs": len(rows),
         **{f"mean_{k}": mean(r[k] for r in rows) for k in (
-            "answer_f1", "exact_match", "supporting_recall", "latency", "num_calls"
+            "answer_f1", "exact_match", "supporting_recall", "latency"
         )},
+        "mean_num_calls": mean(calls) if calls else None,
+        "unknown_call_runs": len(rows) - len(calls),
         "mean_total_tokens": mean(known) if known else None,
         "unknown_usage_runs": len(rows) - len(known),
         "failure_rate": mean(r["failed"] for r in rows),

@@ -33,7 +33,7 @@ Once the shared commit lands on main, start from updated main with `git switch -
 | `iterative-rag` | In `methods/iterative_rag.py`, reuse one BM25 index, generate follow-up queries from previous evidence, bound iterations and save budget for a final call. |
 | `rlm` | In `methods/rlm.py`, isolate Python execution, limit time and depth, and pass the same run to every child. Serialize model requests. Never expose keys, files or labels to generated code. |
 
-The iterative and recursive methods will be project adaptations of the cited work. The full experiment runner and live experiments are still pending.
+The iterative and recursive methods will be project adaptations of the cited work. The shared runner supports all three interfaces. Live experiments are pending.
 
 ## Generate the evaluation dataset
 
@@ -99,6 +99,47 @@ annotated support is in the top five. These statistics measure retrieval only.
 titles and texts in rank order for one final answer. This method requires a key
 and may incur charges. Its result includes `retrieved_passages` even when the
 budget prevents generation. Only `accessed_passages` counts for model exposure.
+
+## Experiment runner
+
+Run `python prepare_dataset.py` first. Commands default to planning only and do
+not load an API client. The following dry runs prepare the pilot and preview a
+filtered subset of the full evaluation respectively.
+
+```bash
+python run_experiments.py --method single_rag --pilot --seed 42
+python run_experiments.py --method single_rag --hops 2 3 --distractors 5 100 --questions 6
+```
+
+The pilot samples three questions per hop from development questions outside
+the frozen evaluation, excluding normalized duplicates. It reuses the same
+passage construction and validation. Files are regenerated deterministically
+in `data/generated/pilot-42/`. All methods share these nine questions across
+all four conditions. Without `--pilot`, the runner uses the frozen evaluation.
+`--questions` limits total unique questions across selected hops, balanced
+round-robin with seed-based tie breaking. It keeps all selected conditions per question.
+Choose `single_rag`, `iterative_rag` or `rlm` once the respective method works.
+
+**Paid execution requires an explicit opt-in.** Only after checking the plan,
+API key and model, append `--execute` to the same command. For the pilot this
+writes `results/single_rag_pilot_42.jsonl`. Use one writer per file. Override
+with `--output path.jsonl`. Rerun the same command to resume. Each completed
+attempt is flushed and synced immediately. A partially written last line can
+be discarded on resume. An interruption before persistence can require a
+repeat request. Model, method, seed, code or dataset fingerprint mismatches
+require a different log. Review error records before adding `--retry-errors`,
+which appends new attempts only for errors. Successful and budget-exhausted
+instances remain terminal. Summaries use the latest attempt per selected instance.
+`answer` is the prediction, `num_calls` counts generation attempts and
+`count_requests` records token-count requests. Worker startup is excluded from
+the method's reported latency.
+
+Only the parent joins labels and scores results. Each method runs in a fresh
+interpreter with just the question, allowlisted passages and 8,000-token cap.
+The worker blocks Python file opens under `data/`. On macOS it also uses
+`sandbox-exec` to deny directory reads. A Python audit hook alone is not a
+security sandbox. Keep generated RLM code in its own isolated environment
+without dataset mounts or credentials.
 
 ## Method contract
 

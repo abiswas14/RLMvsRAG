@@ -75,7 +75,7 @@ def passages(row: dict, supporting: bool) -> list[Passage]:
             if p["is_supporting"] == supporting]
 
 
-def sample(rows: list[dict], rng: random.Random) -> list[dict]:
+def sample(rows: list[dict], rng: random.Random, per_hop: int = PER_HOP) -> list[dict]:
     chosen = []
     seen = set()
     for hops in HOPS:
@@ -89,9 +89,9 @@ def sample(rows: list[dict], rng: random.Random) -> list[dict]:
             seen.add(key)
             chosen.append(row)
             count += 1
-            if count == PER_HOP:
+            if count == per_hop:
                 break
-        require(count == PER_HOP, f"Too few distinct {hops}-hop questions")
+        require(count == per_hop, f"Too few distinct {hops}-hop questions")
     rng.shuffle(chosen)
     return chosen
 
@@ -141,15 +141,17 @@ def opaque(*parts: str) -> str:
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:16]
 
 
-def build(rows: list[dict]) -> tuple[list[dict], dict]:
-    rng = random.Random(SEED)
+def build(rows: list[dict], *, exclude: set[str] | None = None,
+          per_hop: int = PER_HOP, seed: int = SEED) -> tuple[list[dict], dict]:
+    rng = random.Random(seed)
     bank = {}
     for row in rows:
         for p in passages(row, False):
             bank.setdefault(normalize(p[1]), p)
     negatives = list(bank.values())
     inputs, labels = [], {}
-    for row in sample(rows, rng):
+    eligible = [r for r in rows if not exclude or normalize(r["question"]) not in exclude]
+    for row in sample(eligible, rng, per_hop):
         gold = passages(row, True)
         pool = distractors(row, negatives, rng)
         ids = {p: "p" + opaque(row["id"], *p) for p in gold + pool}
@@ -176,10 +178,11 @@ def build(rows: list[dict]) -> tuple[list[dict], dict]:
     return inputs, labels
 
 
-def validate(rows: list[dict], inputs: list[dict], labels: dict) -> None:
+def validate(rows: list[dict], inputs: list[dict], labels: dict,
+             per_hop: int = PER_HOP) -> None:
     """Compare serialized conditions to source annotations and to one another."""
     source = {r["id"]: r for r in rows}
-    n = PER_HOP * len(HOPS)
+    n = per_hop * len(HOPS)
     require(len(inputs) == len(labels) == n * len(COUNTS)
             and {x["id"] for x in inputs} == set(labels), "Invalid instance IDs/count")
     groups = {}
@@ -210,7 +213,7 @@ def validate(rows: list[dict], inputs: list[dict], labels: dict) -> None:
     require(len(groups) == len({normalize(source[q]["question"]) for q in groups}) == n,
             "Repeated question")
     require(Counter(len(source[q]["question_decomposition"]) for q in groups)
-            == {h: PER_HOP for h in HOPS}, "Wrong hop distribution")
+            == {h: per_hop for h in HOPS}, "Wrong hop distribution")
     for qid, conditions in groups.items():
         require(set(conditions) == set(COUNTS), f"Missing conditions: {qid}")
         for a, b in zip(COUNTS, COUNTS[1:]):
