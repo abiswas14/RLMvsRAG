@@ -5,7 +5,7 @@ Aalif Biswas, Brandon Nunez, Ifaz Howlader
 
 How does adding irrelevant passages affect multi-hop question answering when single-pass RAG, iterative RAG, and a recursive language model (RLM) share the same token budget?
 
-**Phase 0** provides offline fixtures, BM25, scoring and a shared Gemini client. All three methods intentionally raise `NotImplementedError`. The proposal pilot used only five two-hop questions. Its implementation is absent here. This project varies candidate corpus noise. The number of tokens that actually reaches the model can differ by method.
+**Phase 1** provides a reproducible dataset builder, offline fixtures, BM25, scoring and a shared Gemini client. All three methods intentionally raise `NotImplementedError`. The proposal pilot used only five two-hop questions. Its implementation is absent here. This project varies candidate corpus noise. The number of tokens that actually reaches the model can differ by method.
 
 ## Setup
 
@@ -19,7 +19,7 @@ python -m pip check
 python -m unittest discover -s tests -v
 ```
 
-On Windows PowerShell use `py -3.11 -m venv .venv311` and `.venv311\Scripts\Activate.ps1`, then run the same pip and unittest commands. Requirements cover Phase 0 only. The binary wheel requirement avoids a local Rust build for cryptography.
+On Windows PowerShell use `py -3.11 -m venv .venv311` and `.venv311\Scripts\Activate.ps1`, then run the same pip and unittest commands. The binary wheel requirement avoids a local Rust build for cryptography.
 
 No key is needed for tests, scoring or retrieval. Only for a later live pilot, copy `.env.example` to `.env` and set your own [Gemini API key](https://aistudio.google.com/apikey). Shell variables take precedence. Keep secrets local. The first real `generate` can incur charges.
 
@@ -29,11 +29,42 @@ Once the shared commit lands on main, start from updated main with `git switch -
 
 | Branch | Work after Phase 0 |
 | --- | --- |
-| `single-rag` (Aalif) | Own future `prepare_dataset.py` and saved conditions. In `methods/single_rag.py`, rank the original question, select five passages and make one final call. |
+| `single-rag` (Aalif) | Maintain `prepare_dataset.py` and saved conditions. In `methods/single_rag.py`, rank the original question, select five passages and make one final call. |
 | `iterative-rag` | In `methods/iterative_rag.py`, reuse one BM25 index, generate follow-up queries from previous evidence, bound iterations and save budget for a final call. |
 | `rlm` | In `methods/rlm.py`, isolate Python execution, limit time and depth, and pass the same run to every child. Serialize model requests. Never expose keys, files or labels to generated code. |
 
-The iterative and recursive methods will be project adaptations of the cited work. No full dataset builder, runner, analysis or live experiments are included yet.
+The iterative and recursive methods will be project adaptations of the cited work. The full experiment runner and live experiments are still pending.
+
+## Generate the evaluation dataset
+
+With Python 3.11 and the environment activated, run `python prepare_dataset.py`.
+The first run caches the [authors’ MuSiQue v1.0 archive](https://github.com/StonyBrookNLP/musique/blob/main/download_data.sh)
+in `data/raw/`. The script checks the labeled MuSiQue-Ans dev member against its pinned
+SHA-256, verifies support flags against decomposition indices, and samples 50 distinct
+questions per hop count (2, 3, 4) with seed 42. Keep both raw and generated data local.
+
+For each question, keep all original supporting passages. Deduplicate distractors by
+normalized text, exclude support titles and reject normalized whole-phrase matches
+for the answer, aliases or intermediate answers in the title or body. Supplement the
+eligible local negatives with randomly sampled unique development negatives to reach
+100. This lexical filter can miss paraphrases and remove challenging distractors.
+
+Shuffle the mixed pool once to define membership by prefixes of 5, 25, 50 and 100.
+Separately shuffle all supports and 100 negatives into **one master order**. Filter it
+to the supports plus each prefix. Shared passages retain their relative order, though
+absolute positions can shift. The seed stream skips the draws formerly used for
+smaller shuffles to preserve all original candidate sets and the 100-distractor order.
+
+Generation runs twice, compares outputs and validates the saved files, including
+ordered nesting, label separation, support content and counts. Join the 600 inputs
+to labels by `id`. Group repeated conditions using the label's `question_id`.
+Pass only `question` and `passages` to each method. Verify with
+`shasum -a 256 data/generated/*.json` on macOS or `sha256sum data/generated/*.json` on Linux.
+
+```text
+deff8d90766bffc62562ff2b7e4356a420b737dc37e545adc10d96e3f414583a  data/generated/inputs.json
+9ad97c6c76d23b9e2a99e5b44bcabc068f28d4ce1061efd0eb360f1a04909503  data/generated/labels.json
+```
 
 ## Input and retrieval
 
@@ -115,9 +146,9 @@ Keep every run. Our primary summary scores failed or blank answers as zero F1 an
 | Scale | 1,800 method runs before retries, with multiple calls possible per run |
 
 1. Use a fixed seed to sample questions. Preserve every supporting passage. Build a deduplicated pool of distractors for each question, supplementing the supplied passages with passages from other examples. Check for accidental answer leakage.
-2. Use the first 5, 25, 50, or 100 passages from the same shuffled distractor pool. Mix in the supporting passages and save the resulting order once per condition. Give all methods identical inputs and opaque passage IDs.
+2. Use the first 5, 25, 50, or 100 passages from the same shuffled distractor pool. Filter the master order as described above. Give all methods identical inputs and opaque passage IDs.
 3. Pilot all three methods on a separate small sample. Check that calls share one budget, reserve room for the final answer, and record any overruns. Confirm cost and runtime before the full run.
-4. Save one JSONL record per run under `results/`. Include the question ID, hop count, distractor count, method, model, seed, and returned fields. Keep reference answers, aliases, and supporting IDs in a separate evaluation file keyed by question ID.
+4. Save one JSONL record per run under `results/`. Include the question ID, hop count, distractor count, method, model, seed, and returned fields. Keep reference answers, aliases, and supporting IDs in a separate evaluation file keyed by instance ID.
 
 ## Planned analysis
 
