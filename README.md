@@ -5,7 +5,7 @@ Aalif Biswas, Brandon Nunez, Ifaz Howlader
 
 How does adding irrelevant passages affect multi-hop question answering when single-pass RAG, iterative RAG, and a recursive language model (RLM) share the same token budget?
 
-**Phase 2** provides a reproducible dataset builder, offline fixtures, BM25, scoring and a shared Gemini client. Single-pass RAG is implemented. Iterative RAG and RLM remain stubs. The proposal pilot used only five two-hop questions. Its implementation is absent here. This project varies candidate corpus noise. The number of tokens that actually reaches the model can differ by method.
+**Phase 2** provides a reproducible dataset builder, offline fixtures, BM25, scoring and a shared Gemini client. Single-pass RAG and RLM are implemented; iterative RAG remains a stub. The proposal pilot used only five two-hop questions. Its implementation is absent here. This project varies candidate corpus noise. The number of tokens that actually reaches the model can differ by method.
 
 ## Setup
 
@@ -41,13 +41,20 @@ The iterative and recursive methods will be project adaptations of the cited wor
 serialized model calls and budget accounting. Use `run.result()` for metrics.
 `methods/rlm_runtime.py` supplies `DockerRuntime()` as its environment factory:
 network-disabled containers, no host mounts or keys, 10-second code limits and a
-120-second root-completion deadline. It requires the POSIX main thread, a running Docker
+120-second question deadline. It requires the POSIX main thread, a running Docker
 daemon and a preloaded `python:3.11-slim` image. Pass one fresh
 `PassageTracker(passages)` as backend `provenance` and runtime `tracker` for
 verified source spans, including truncated REPL history. This project adaptation
 requires `excerpt`/`compose`/`show` for evidence; raw outbound Python strings fail
 closed. Local scans and ID lists do not count; model paraphrases are not source
-excerpts. Only response-bearing calls update exposure. The QA method remains pending.
+excerpts. Only response-bearing calls update exposure.
+
+`methods.rlm.answer_question` runs the SDK with depth 2 and at most 8 iterations
+per recursive invocation, then makes one concise final request. Every root, child,
+and final call shares the question's 8,000-token budget and 120-second deadline.
+Intermediate budget exhaustion can recover using observed excerpts and the final
+reserve; an oversized final prompt gets one smaller retry. Fatal errors preserve
+the shared usage record. Live answer quality and reserve sizing remain unverified.
 
 Verify offline with `python -m unittest discover -s tests -p 'test_rlm*.py' -v`.
 Opt into Docker isolation checks with `RLM_DOCKER_TESTS=1` before that command;

@@ -14,6 +14,7 @@ from google.genai import types
 from rlm.core.lm_handler import LMHandler
 
 from llm_client import GeminiRun
+from methods.rlm import answer_question
 from methods.rlm_backend import SharedRunBackend, SharedRunRLM
 from methods.rlm_tracking import PassageTracker
 from methods.rlm_runtime import (
@@ -216,20 +217,24 @@ class DockerIntegrationTests(RunFixture):
             self.assert_removed(env.name)
         self.assertEqual(self.run.result()["total_tokens"], 15)
 
-    def test_tracked_source_helper_and_root_history(self):
+    def test_tracked_qa_history_and_final_answer(self):
         passages = [dict(id="p1", title="Title", text="Verified evidence")]
         tracker = PassageTracker(passages)
-        backend = SharedRunBackend(self.run, provenance=tracker)
         runtime = DockerRuntime(tracker=tracker)
         self.models.generate_content.side_effect = [
             response("```repl\nshow(excerpt('p1', start=0, end=8))\n```"),
             response("```repl\nanswer.update(content='done', ready=True)\n```"),
+            response("done"),
         ]
-        result = SharedRunRLM(backend, environment_factory=runtime).completion(
-            {"passages": passages}, root_prompt="Question")
-        self.assertEqual(result.response, "done")
-        self.assertEqual([call["passage_ids"] for call in self.run.calls], [[], ["p1"]])
-        self.assertEqual(self.run.result()["accessed_passages"], ["p1"])
+        with patch("methods.rlm.GeminiRun", return_value=self.run), \
+                patch("methods.rlm.PassageTracker", return_value=tracker), \
+                patch("methods.rlm.DockerRuntime", return_value=runtime):
+            result = answer_question("Question", passages)
+        self.assertEqual(result["answer"], "done")
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual([call["passage_ids"] for call in result["calls"]], [[], ["p1"], []])
+        self.assertEqual(result["accessed_passages"], ["p1"])
+        self.assertTrue(result["calls"][-1]["final"])
         for env in runtime._environments:
             self.assert_removed(env.name)
 

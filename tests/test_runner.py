@@ -103,6 +103,17 @@ class RunnerTests(unittest.TestCase):
     @patch("run_experiments.dataset")
     def test_default_dry_run(self, dataset, run):
         dataset.return_value = self.inputs, self.labels
-        with patch("sys.argv", ["runner", "--method", "single_rag", "--pilot"]):
-            runner.main()
+        read_bytes = Path.read_bytes
+        for method in ("single_rag", "rlm"):
+            paths = []
+
+            def read(path):
+                paths.append(path.name)
+                return read_bytes(path)
+
+            with patch("sys.argv", ["runner", "--method", method, "--pilot"]), \
+                    patch.object(Path, "read_bytes", read):
+                runner.main()
+            for name in ("rlm_backend.py", "rlm_runtime.py", "rlm_tracking.py"):
+                self.assertEqual(name in paths, method == "rlm")
         run.assert_not_called()

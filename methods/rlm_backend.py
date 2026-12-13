@@ -153,10 +153,15 @@ class SharedRunRLM(RLM):
         with scope(self.shared_backend) if self.depth == 0 and scope else nullcontext():
             self.shared_backend.raise_if_failed()
             try:
-                return super().completion(prompt, root_prompt=root_prompt)
-            finally:
+                result = super().completion(prompt, root_prompt=root_prompt)
+            except RunError:
+                raise
+            except Exception:
                 # Restore failures that the SDK may have converted into answer text.
                 self.shared_backend.raise_if_failed()
+                raise
+            self.shared_backend.raise_if_failed()
+            return result
 
     def _setup_prompt(self, prompt, root_prompt=None):
         messages = super()._setup_prompt(prompt, root_prompt=root_prompt)
