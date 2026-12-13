@@ -40,14 +40,14 @@ The iterative and recursive methods will be project adaptations of the cited wor
 `methods/rlm.py` combines the QA entry point and `rlms==0.1.4` integration using
 one `GeminiRun` for root, child, and final calls under the 8,000-token budget.
 The SDK runs at depth 2 with at most 8 iterations per invocation; budget recovery
-uses observed excerpts and the final reserve. Results preserve the shared metrics.
+retains observed excerpts and shortens them only when the final prompt will not fit.
 `rlm_runtime.py` isolates Python in network-disabled Docker containers without host
 mounts or keys, with 10-second code limits and a 120-second deadline including the
 final call. It requires the POSIX main thread, Docker and a local `python:3.11-slim` image.
 `rlm_tracking.py` tracks source spans through truncation using `excerpt`/`compose`/`show`;
-root `show(context)` lists IDs without exposing passage text.
-untracked output is rejected. Local scans, ID lists and model paraphrases do not
-count as source exposure. Live answer quality and reserve sizing remain unverified.
+root `show(context)` describes the corpus structure without listing passages.
+Invalid displays receive safe correction feedback; untracked model inputs are rejected.
+Local scans, ID lists and model paraphrases do not count as source exposure; pilot quality remains under evaluation.
 
 Verify offline with `python -m unittest discover -s tests -p 'test_rlm*.py' -v`.
 Opt into Docker isolation checks with `RLM_DOCKER_TESTS=1` before that command;

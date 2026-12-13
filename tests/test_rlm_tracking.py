@@ -163,26 +163,36 @@ class TrackedRuntimeTests(Fixture):
         self.assertEqual(self.run.calls[1]['passage_ids'], ['p1'])
         self.assertEqual(self.run.result()['accessed_passages'], ['p1'])
 
-    def test_raw_stdout_prompt_final_and_error_are_fail_closed(self):
-        scripts = ["print(context['passages'][0]['text'])",
-                   "llm_query(context['passages'][0]['text'])",
-                   "rlm_query(context['passages'][0]['text'], 'context')",
-                   "answer.update(content=context['passages'][0]['text'], ready=True)",
-                   "raise ValueError(context['passages'][0]['text'])",
-                   "show(excerpt('p1')); print('raw')"]
-        for code in scripts:
+    def test_untracked_output_is_discarded_and_model_sinks_remain_fail_closed(self):
+        scripts = [(True, "print(context['passages'][0]['text'])"),
+                   (False, "llm_query(context['passages'][0]['text'])"),
+                   (False, "rlm_query(context['passages'][0]['text'], 'context')"),
+                   (False, "answer.update(content=context['passages'][0]['text'], ready=True)"),
+                   (True, "raise ValueError(context['passages'][0]['text'])"),
+                   (True, "show(excerpt('p1')); print('raw')")]
+        for recoverable, code in scripts:
             with self.subTest(code=code):
                 tracker = PassageTracker(PASSAGES)
                 with patch('llm_client.load_dotenv'):
                     run = GeminiRun(client=Mock(models=self.models))
                 backend = SharedRunBackend(run, tracker=tracker)
                 runtime = DockerRuntime(tracker=tracker)
-                with self.assertRaises(ProvenanceError):
-                    with runtime.question_scope(backend):
-                        env = runtime(context_payload={'passages': PASSAGES}, lm_handler=LMHandler(backend),
-                                      subcall_fn=Mock(), depth=1)
-                        env.execute_code(code)
-                self.assertEqual(run.result()['error_type'], 'provenance')
+                with runtime.question_scope(backend):
+                    env = runtime(context_payload={'passages': PASSAGES}, lm_handler=LMHandler(backend),
+                                  subcall_fn=Mock(), depth=1)
+                    if recoverable:
+                        result = env.execute_code(code)
+                        self.assertEqual(result.stdout, '')
+                        self.assertIsNone(result.final_answer)
+                        self.assertIn('Inspection output discarded:', result.stderr)
+                        self.assertNotIn(PASSAGES[0]['text'], result.stderr)
+                        self.assertIsNone(run.error_type)
+                        self.assertIsNone(backend._failure)
+                        self.assertIn(PASSAGES[0]['text'], env.execute_code("show(excerpt('p1'))").stdout)
+                    else:
+                        with self.assertRaises(ProvenanceError):
+                            env.execute_code(code)
+                        self.assertEqual(run.error_type, 'provenance')
                 self.assertEqual(run.result()['accessed_passages'], [])
         self.models.generate_content.assert_not_called()
 

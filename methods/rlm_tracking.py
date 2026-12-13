@@ -12,6 +12,10 @@ class ProvenanceError(RunError):
     """An outbound value cannot be verified as an explicit source excerpt."""
 
 
+class InspectionError(RunError):
+    """Discard invalid display output and let the model correct its inspection code."""
+
+
 @dataclass(frozen=True)
 class SourceSpan:
     passage_id: str
@@ -24,7 +28,7 @@ class SourceSpan:
 TRACKING_INSTRUCTIONS = """
 Project evidence protocol: inspect context locally with Python. To send evidence,
 use excerpt(id, field='text', start=0, end=None), compose(*parts), and show(*parts).
-At the root, show(context) lists passage IDs only; use excerpts to read their text.
+At the root, show(context) describes the corpus structure without exposing passages.
 Example: show(compose('Evidence: ', excerpt('p1', start=10, end=80))).
 llm_query(compose('Summarize: ', excerpt('p1'))) and rlm_query('Summarize',
 compose(excerpt('p1'))) use the same protocol; batched helpers accept these values.
@@ -90,42 +94,52 @@ class PassageTracker:
             self.fail('Tracked output exceeds the character limit')
         budget[0] -= size
 
-    def render(self, value, literals=frozenset(), *, depth=0, budget=None):
+    def render(self, value, literals=frozenset(), *, depth=0, budget=None, inspection=False):
         """Validate an untrusted JSON descriptor and reconstruct it on the host."""
+        def reject(message):
+            if inspection:
+                raise InspectionError(message)
+            self.fail(message)
+
         if budget is None:
             budget = [1024 * 1024]
         if depth > 32:
             self.fail('Tracked composition is too deeply nested')
         if isinstance(value, str):
             if value not in self._approved and value not in literals:
-                self.fail('Untracked text at an outbound sink; use excerpt/compose/show')
+                reject("Untracked text; use show(excerpt(p['id'], field='title')) for titles or show(excerpt(p['id'])) for text")
             self._charge(len(value), budget)
             return value
         if not isinstance(value, dict):
-            self.fail('Expected an approved literal or tracked descriptor')
+            reject('Expected an approved literal or tracked descriptor')
         if set(value) == {'question', 'passages'}:
             if not isinstance(value['question'], str) or value['passages'] != list(self.passages.values()):
-                self.fail('Root inspection must match the supplied corpus')
-            return self.render({'ids': list(self.passages)}, literals, depth=depth + 1, budget=budget)
+                reject('Root inspection must match the supplied corpus')
+            text = (f"context['passages'] is a list of {len(self.passages)} dictionaries with "
+                    "'id', 'title', and 'text' fields; context['question'] is the question. "
+                    "Search p['title'] and p['text'] locally, then show(excerpt(p['id'])) for selected passages.")
+            self._charge(len(text), budget)
+            return text
         if set(value) == {'parts'} and isinstance(value['parts'], list):
-            text = ''.join(self.render(part, literals, depth=depth + 1, budget=budget) for part in value['parts'])
+            text = ''.join(self.render(part, literals, depth=depth + 1, budget=budget,
+                                       inspection=inspection) for part in value['parts'])
             self.approve(text)
             return text
         if set(value) == {'ids'} and isinstance(value['ids'], list):
             if any(not isinstance(pid, str) or pid not in self.passages for pid in value['ids']):
-                self.fail('Unknown passage ID in metadata')
+                reject('Unknown passage ID in metadata')
             ids = list(dict.fromkeys(value['ids']))
             self._charge(sum(len(json.dumps(pid, ensure_ascii=False)) + 2 for pid in ids) + 2, budget)
             return json.dumps(ids, ensure_ascii=False)
         if set(value) != {'id', 'field', 'start', 'end'}:
-            self.fail('Malformed source descriptor')
+            reject('Malformed source descriptor; use excerpt(id) or compose(*parts)')
         pid, field, start, end = (value[k] for k in ('id', 'field', 'start', 'end'))
         if not isinstance(pid, str) or pid not in self.passages or field not in ('title', 'text'):
-            self.fail('Unknown passage ID or source field')
+            reject('Unknown passage ID or source field')
         source = self.passages[pid][field]
         end = len(source) if end is None else end
         if type(start) is not int or type(end) is not int or not 0 <= start <= end <= len(source):
-            self.fail('Source offsets must be valid nonnegative character bounds')
+            reject('Source offsets must be within the passage length; omit end to read the full passage')
         if start == end:
             return ''
         token = f'{self._nonce}:{len(self._spans)}'
@@ -141,7 +155,7 @@ class PassageTracker:
     def result(self, frame, literals):
         """Replace output placeholders before SDK formatting/truncation."""
         if frame.get('stderr'):
-            self.fail('Raw exception/stderr output is forbidden in tracked mode')
+            raise InspectionError('Python execution failed; check your code and passage bounds, then retry with show/excerpt')
         displays = frame.get('displays')
         if not isinstance(displays, list):
             self.fail('Missing tracked display descriptors')
@@ -150,15 +164,15 @@ class PassageTracker:
         budget = [1024 * 1024]
         for match in re.finditer(r'\x1eDISPLAY:(\d+)\x1f\n', stdout):
             if match.start() != cursor:
-                self.fail('Raw stdout is forbidden in tracked mode; use show')
+                raise InspectionError('Raw stdout was discarded; remove print and use show(excerpt(id)) or show(passage_ids(ids))')
             index = int(match.group(1))
             if index >= len(displays):
                 self.fail('Unknown display reference')
             self._charge(1, budget)
-            output.append(self.render(displays[index], literals, budget=budget) + '\n')
+            output.append(self.render(displays[index], literals, budget=budget, inspection=True) + '\n')
             cursor = match.end()
         if cursor != len(stdout):
-            self.fail('Raw or truncated stdout is forbidden in tracked mode; use show')
+            raise InspectionError('Raw stdout was discarded; remove print and use show(excerpt(id)) or show(passage_ids(ids))')
         final = frame.get('final_answer')
         return ''.join(output), self.render(final, literals, budget=budget) if final is not None else None
 

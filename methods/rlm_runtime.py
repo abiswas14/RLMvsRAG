@@ -12,7 +12,7 @@ import time
 import uuid
 
 from llm_client import RunError
-from methods.rlm_tracking import PassageTracker
+from methods.rlm_tracking import InspectionError, PassageTracker
 from rlm.core.types import REPLResult, RLMChatCompletion, UsageSummary
 from rlm.environments.base_env import IsolatedEnv
 
@@ -87,6 +87,8 @@ for line in wire_in:
         send({"type": "loaded"})
         continue
     scope.update(helpers)
+    if isinstance(scope.get("answer"), dict):
+        scope["answer"]["ready"] = False
     out, err = Output(), Output()
     displays = []
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -327,8 +329,12 @@ class DockerEnvironment(IsolatedEnv):
                 elif kind == "result":
                     if not isinstance(frame.get("stdout"), str) or not isinstance(frame.get("stderr"), str):
                         raise RuntimeFailure("Malformed sandbox result")
-                    stdout, final = tracker.result(frame, self._literals)
-                    return REPLResult(stdout=stdout, stderr="", locals={}, final_answer=final,
+                    stderr = ""
+                    try:
+                        stdout, final = tracker.result(frame, self._literals)
+                    except InspectionError as exc:
+                        stdout, final, stderr = "", None, "Inspection output discarded: " + str(exc)
+                    return REPLResult(stdout=stdout, stderr=stderr, locals={}, final_answer=final,
                                       execution_time=time.monotonic() - started, rlm_calls=calls)
                 else:
                     raise RuntimeFailure("Unsupported sandbox operation")

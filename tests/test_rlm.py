@@ -9,8 +9,9 @@ from unittest.mock import Mock, patch
 from google.genai import types
 
 from llm_client import FINAL_INSTRUCTION
-from methods.rlm import answer_question
+from methods.rlm import _observed_evidence, _observed_spans, answer_question
 from methods.rlm_runtime import DockerEnvironment, DockerRuntime, RuntimeConfig, RuntimeFailure, _WORKER
+from methods.rlm_tracking import PassageTracker
 
 
 PASSAGES = [dict(id="p1", title="Mira", text="Mira was born in Lima.", is_supporting=True),
@@ -103,7 +104,63 @@ class RlmTests(unittest.TestCase):
         self.assertEqual(result["calls"][-1]["passage_ids"], ["p1"])
         self.assertIn(PASSAGES[0]["text"], self.models.generate_content.call_args.kwargs["contents"])
 
-    def test_root_context_inspection_exposes_only_ids_before_selected_evidence(self):
+    def test_recovery_preserves_new_evidence_and_shrinks_without_unseen_text(self):
+        passages = [dict(id='old', title='', text='earlier ' * 200),
+                    dict(id='new', title='', text='UNSEEN' + 'table row ' * 120 + 'LATEST DATE' + 'HIDDEN')]
+        old = dict(id='old', field='text', start=0, end=1400)
+        new = dict(id='new', field='text', start=6, end=len(passages[1]['text']) - 6)
+        run = Mock(calls=[dict(model_version='mock', passage_spans=[old]),
+                          dict(model_version='mock', passage_spans=[old, dict(new, end=606)]),
+                          dict(model_version='mock', passage_spans=[old, dict(new, start=600)]),
+                          dict(model_version='mock', passage_spans=[old]),
+                          dict(passage_spans=[dict(new, start=0)])])
+        tracker = PassageTracker(passages)
+        spans = _observed_spans(run)
+        self.assertEqual(spans, [new, old])
+        for limit in (10000, 1200, 256):
+            evidence = _observed_evidence(tracker, spans, limit)
+            self.assertEqual(tracker(evidence), ['new', 'old'])
+            self.assertIn('LATEST DATE', evidence)
+            self.assertNotIn('UNSEEN', evidence)
+            self.assertNotIn('HIDDEN', evidence)
+            self.assertLessEqual(sum(s['end'] - s['start'] for s in tracker.request_spans), limit)
+        self.models.count_tokens.side_effect = [count(10), count(10), count(8000), count(8000), count(8000), count(10)]
+        self.models.generate_content.side_effect = [
+            response("```repl\nshow(excerpt('old')); show(excerpt('new', start=6, end=" + str(new['end']) + "))\n```"),
+            response("```repl\nshow('continue')\n```"), response('LATEST DATE')]
+        result = answer_question('When?', passages)
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['num_calls'], 3)
+        self.assertEqual(result['count_requests'], 6)
+        self.assertEqual(result['total_tokens'], 45)
+        final_prompt = self.models.generate_content.call_args.kwargs['contents']
+        self.assertIn('LATEST DATE', final_prompt)
+        self.assertNotIn('UNSEEN', final_prompt)
+        self.assertNotIn('HIDDEN', final_prompt)
+
+    def test_inspection_errors_allow_correction_without_exposing_raw_output(self):
+        for code in ("show(context['passages'][0]['title'])",
+                     "print(len(context['passages'])); show(excerpt('p1'))",
+                     "raise ValueError(context['passages'][0]['text'])",
+                     "show(excerpt('p1', end=200))"):
+            with self.subTest(code=code):
+                self.models.generate_content.side_effect = [
+                    response("```repl\nanswer.update(content='stale answer', ready=True)\n" + code + "\n```"),
+                    response("```repl\nshow(excerpt('p1'))\n```"),
+                    response("```repl\nanswer.update(content='Lima', ready=True)\n```"), response('Lima')]
+                self.models.generate_content.reset_mock()
+                result = answer_question('Where?', PASSAGES)
+                self.assertEqual(result['status'], 'ok')
+                self.assertEqual(result['answer'], 'Lima')
+                self.assertEqual(result['total_tokens'], 60)
+                self.assertEqual([c['passage_ids'] for c in result['calls']], [[], [], ['p1'], []])
+                correction = self.models.generate_content.call_args_list[1].kwargs['contents']
+                self.assertIn('Inspection output discarded:', correction)
+                self.assertNotIn(PASSAGES[0]['title'], correction)
+                self.assertNotIn(PASSAGES[0]['text'], correction)
+                self.assertNotIn('Traceback', correction)
+
+    def test_root_context_inspection_exposes_only_structure_before_selected_evidence(self):
         self.models.generate_content.side_effect = [
             response("```repl\nshow(context)\n```"),
             response("```repl\nshow(excerpt('p1'))\n```"),
@@ -114,7 +171,13 @@ class RlmTests(unittest.TestCase):
         self.assertEqual(result["total_tokens"], 60)
         self.assertEqual([c["passage_ids"] for c in result["calls"]], [[], [], ["p1"], []])
         history = json.loads(self.models.generate_content.call_args_list[1].kwargs["contents"])
-        self.assertIn('["p1", "p2"]', history[-2]["content"])
+        self.assertIn("list of 2 dictionaries", history[-2]["content"])
+        self.assertNotIn('p1', history[-2]["content"])
+        self.assertNotIn('p2', history[-2]["content"])
+        self.assertIn("context['passages'] is a LIST", history[0]["content"])
+        self.assertNotIn("pause and plan", history[0]["content"])
+        self.assertNotIn("100k tokens", str(history))
+        self.assertIn("8000 input and output tokens total", history[1]["content"])
         for passage in PASSAGES:
             self.assertNotIn(passage["text"], str(history))
 
@@ -140,7 +203,7 @@ class RlmTests(unittest.TestCase):
     def test_api_provenance_and_cleanup_errors_do_not_finalize(self):
         for failure, generated in [
             ("api", TimeoutError("provider")),
-            ("provenance", response("```repl\nprint(context['passages'][0]['text'])\n```")),
+            ("provenance", response("```repl\nllm_query(context['passages'][0]['text'])\n```")),
         ]:
             with self.subTest(failure=failure):
                 self.models.generate_content.side_effect = [generated]
@@ -150,7 +213,7 @@ class RlmTests(unittest.TestCase):
                 self.assertEqual(result["num_calls"], 1)
                 self.assertEqual(result["total_tokens"], None if failure == "api" else 15)
                 if failure == "provenance":
-                    self.assertEqual(result["last_repl_code"], "print(context['passages'][0]['text'])")
+                    self.assertEqual(result["last_repl_code"], "llm_query(context['passages'][0]['text'])")
                 else:
                     self.assertNotIn("last_repl_code", result)
         cleanup = DockerEnvironment.cleanup
