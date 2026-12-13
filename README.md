@@ -35,6 +35,17 @@ Once the shared commit lands on main, start from updated main with `git switch -
 
 The iterative and recursive methods will be project adaptations of the cited work. The shared runner supports all three interfaces. Live experiments are pending.
 
+### RLM progress
+
+`methods/rlm_backend.py` connects `rlms==0.1.4` to one shared `GeminiRun` for
+serialized model calls and budget accounting. Use `run.result()` for metrics.
+The QA method, isolated execution and automatic passage tracking are still pending;
+adapter interfaces are documented in the module.
+
+After installing requirements, verify the adapter offline with
+`python -m unittest discover -s tests -p 'test_rlm_backend.py' -v`.
+These tests use mocked model responses and require no API key.
+
 ## Generate the evaluation dataset
 
 With Python 3.11 and the environment activated, run `python prepare_dataset.py`.

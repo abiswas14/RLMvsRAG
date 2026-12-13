@@ -2,4 +2,5 @@ google-genai==3.9.0
 python-dotenv==1.2.4
 rank-bm25==0.2.2
 numpy==2.3.5
+rlms==0.1.4
 --only-binary=cryptography
