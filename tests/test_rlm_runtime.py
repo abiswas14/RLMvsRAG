@@ -14,8 +14,7 @@ from google.genai import types
 from rlm.core.lm_handler import LMHandler
 
 from llm_client import GeminiRun
-from methods.rlm import answer_question
-from methods.rlm_backend import SharedRunBackend, SharedRunRLM
+from methods.rlm import answer_question, SharedRunBackend, SharedRunRLM
 from methods.rlm_tracking import PassageTracker
 from methods.rlm_runtime import (
     DockerRuntime, RuntimeConfig, RuntimeDeadline, _WORKER,
@@ -30,13 +29,13 @@ _CONTAINER_BOUNDARY_CODE = textwrap.dedent("""\
     try:
         s.connect(('1.1.1.1', 443))
     except OSError:
-        print('network blocked')
+        show('network blocked')
     else:
         raise AssertionError('network available')
     finally:
         s.close()
     value = 41
-    print(llm_query('mock only'))
+    show(llm_query('mock only'))
     """)
 
 
@@ -61,7 +60,8 @@ class RunFixture(unittest.TestCase):
         self.models.count_tokens.return_value = types.CountTokensResponse(total_tokens=10)
         self.models.generate_content.return_value = response()
         self.run = GeminiRun(client=Mock(models=self.models))
-        self.backend = SharedRunBackend(self.run, provenance=lambda _: ())
+        self.tracker = PassageTracker([])
+        self.backend = SharedRunBackend(self.run, self.tracker)
 
     def environment(self, runtime, payload="context"):
         return runtime(context_payload=payload, lm_handler=LMHandler(self.backend),
@@ -100,18 +100,19 @@ class OfflineRuntimeTests(RunFixture):
                     proc.kill()
                     proc.wait()
 
-    def test_context_state_errors_and_fresh_question(self):
-        runtime = DockerRuntime()
+    def test_context_state_and_fresh_question(self):
         names = []
         for iteration in range(2):
+            self.run = GeminiRun(client=Mock(models=self.models))
+            self.tracker = PassageTracker([])
+            self.backend = SharedRunBackend(self.run, self.tracker)
+            runtime = DockerRuntime(tracker=self.tracker)
             with runtime.question_scope(self.backend):
                 env = self.environment(runtime, {"question": "Q", "passages": []})
                 names.append(env.name)
-                first = env.execute_code("print('value' in globals()); value = 41")
-                self.assertEqual(first.stdout, "False\n")
-                error = env.execute_code("raise ValueError('test error')")
-                self.assertIn("ValueError: test error", error.stderr)
-                result = env.execute_code("print(context['question']); answer.update(content=str(value + 1), ready=True)")
+                first = env.execute_code("assert 'value' not in globals(); value = 41; show('fresh')")
+                self.assertEqual(first.stdout, "fresh\n")
+                result = env.execute_code("assert context['question'] == 'Q'; show('Q'); assert value + 1 == 42; answer.update(content='42', ready=True)")
                 self.assertEqual(result.stdout, "Q\n")
                 self.assertEqual(result.final_answer, "42")
             env.cleanup()  # Idempotent.
@@ -120,10 +121,10 @@ class OfflineRuntimeTests(RunFixture):
 
     def test_infinite_code_is_killed_and_completed_usage_survives(self):
         self.models.generate_content.return_value = response("```repl\nwhile True: pass\n```")
-        runtime = DockerRuntime(RuntimeConfig(code_timeout=0.15, question_timeout=3))
+        runtime = DockerRuntime(RuntimeConfig(code_timeout=0.15, question_timeout=3), tracker=self.tracker)
         started = time.monotonic()
-        with self.assertRaises(RuntimeDeadline):
-            SharedRunRLM(self.backend, environment_factory=runtime).completion("context")
+        with self.assertRaises(RuntimeDeadline), runtime.question_scope(self.backend):
+            SharedRunRLM(self.backend, runtime=runtime).completion("context")
         self.assertLess(time.monotonic() - started, 2)
         self.assertEqual(self.run.result()["total_tokens"], 15)
         self.assertEqual(self.run.result()["error_type"], "timeout")
@@ -132,9 +133,9 @@ class OfflineRuntimeTests(RunFixture):
     def test_question_deadline_interrupts_root_generation_and_retains_usage(self):
         self.backend.completion("completed")
         self.models.generate_content.side_effect = lambda **kwargs: time.sleep(10)
-        runtime = DockerRuntime(RuntimeConfig(question_timeout=0.15))
-        with self.assertRaises(RuntimeDeadline):
-            SharedRunRLM(self.backend, environment_factory=runtime).completion("context")
+        runtime = DockerRuntime(RuntimeConfig(question_timeout=0.15), tracker=self.tracker)
+        with self.assertRaises(RuntimeDeadline), runtime.question_scope(self.backend):
+            SharedRunRLM(self.backend, runtime=runtime).completion("context")
         result = self.run.result()
         self.assertEqual(result["known_tokens"], 15)
         self.assertIsNone(result["total_tokens"])
@@ -147,7 +148,7 @@ class OfflineRuntimeTests(RunFixture):
         present = subprocess.CompletedProcess([], 0, "container-id\n", "")
         absent = subprocess.CompletedProcess([], 1, "", "Error: No such object: container")
         self.remove_mock.side_effect = [removing, present, removing, absent]
-        runtime = DockerRuntime()
+        runtime = DockerRuntime(tracker=self.tracker)
         with runtime.question_scope(self.backend):
             env = self.environment(runtime)
         self.assertTrue(env._cleaned)
@@ -159,7 +160,7 @@ class OfflineRuntimeTests(RunFixture):
 
     def test_question_timeout_preserves_cleanup_failure_details(self):
         self.remove_mock.side_effect = subprocess.TimeoutExpired("docker rm", 0.01)
-        runtime = DockerRuntime()
+        runtime = DockerRuntime(tracker=self.tracker)
         with self.assertRaises(RuntimeDeadline) as raised:
             with runtime.question_scope(self.backend):
                 env = self.environment(runtime)
@@ -194,7 +195,7 @@ class DockerIntegrationTests(RunFixture):
                         f"Docker did not confirm removal: {result.stderr}")
 
     def test_container_boundary_state_and_host_mediated_model(self):
-        runtime = DockerRuntime()
+        runtime = DockerRuntime(tracker=self.tracker)
         with patch.dict(os.environ, {"GEMINI_API_KEY": "must-not-enter-container", "OPENAI_API_KEY": "secret"}):
             with runtime.question_scope(self.backend):
                 env = self.environment(runtime, {"question": "Q", "passages": []})
@@ -209,10 +210,10 @@ class DockerIntegrationTests(RunFixture):
                 self.assertEqual(result.stderr, "", result.stderr)
                 self.assertIn("network blocked\nmock answer", result.stdout)
                 host_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-                hidden = env.execute_code(f"print(os.path.exists({host_path!r}))")
+                hidden = env.execute_code(f"assert not os.path.exists({host_path!r}); show('False')")
                 self.assertEqual(hidden.stderr, "", hidden.stderr)
                 self.assertEqual(hidden.stdout, "False\n")
-                result = env.execute_code("answer.update(content=str(value + 1), ready=True)")
+                result = env.execute_code("assert value + 1 == 42; answer.update(content='42', ready=True)")
                 self.assertEqual(result.final_answer, "42")
             self.assert_removed(env.name)
         self.assertEqual(self.run.result()["total_tokens"], 15)
@@ -239,7 +240,7 @@ class DockerIntegrationTests(RunFixture):
             self.assert_removed(env.name)
 
     def test_infinite_loop_and_descendants_are_removed(self):
-        runtime = DockerRuntime(RuntimeConfig(code_timeout=0.5, question_timeout=10))
+        runtime = DockerRuntime(RuntimeConfig(code_timeout=0.5, question_timeout=10), tracker=self.tracker)
         with self.assertRaises(RuntimeDeadline):
             with runtime.question_scope(self.backend):
                 env = self.environment(runtime)

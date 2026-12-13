@@ -172,7 +172,7 @@ def main():
     files = [ROOT / f"methods/{args.method}.py", ROOT / "llm_client.py",
              ROOT / "retriever.py", ROOT / "evaluate.py"]
     if args.method == "rlm":
-        files.extend(ROOT / f"methods/rlm_{part}.py" for part in ("backend", "runtime", "tracking"))
+        files.extend(ROOT / f"methods/rlm_{part}.py" for part in ("runtime", "tracking"))
     code = sha256(b"".join(p.read_bytes() for p in files)).hexdigest()
     config = dict(method=args.method, model=model, seed=args.seed, split=split, code_sha256=code,
                   dataset_sha256=digest, token_budget=BUDGET)

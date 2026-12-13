@@ -11,7 +11,7 @@ from rlm.core.types import REPLResult, RLMIteration, CodeBlock
 from rlm.utils.parsing import format_iteration
 
 from llm_client import BudgetExhausted, GeminiRun
-from methods.rlm_backend import SharedRunBackend, SharedRunRLM, serialize_prompt
+from methods.rlm import SharedRunBackend, SharedRunRLM, serialize_prompt
 from methods.rlm_runtime import DockerRuntime, _WORKER
 from methods.rlm_tracking import PassageTracker, ProvenanceError
 
@@ -47,7 +47,7 @@ class Fixture(unittest.TestCase):
         self.models.generate_content.return_value = response()
         with patch('llm_client.load_dotenv'):
             self.run = GeminiRun(1000, client=Mock(models=self.models), final_reserve=20)
-        self.backend = SharedRunBackend(self.run, provenance=self.tracker)
+        self.backend = SharedRunBackend(self.run, tracker=self.tracker)
 
 
 class TrackerTests(Fixture):
@@ -96,7 +96,8 @@ class TrackerTests(Fixture):
             PassageTracker(PASSAGES + [PASSAGES[0]])
         bad = [excerpt('unknown'), excerpt(start=-1), excerpt(start=True), excerpt(end=10000),
                excerpt(field=[]), dict(excerpt(), text='forged'), {'parts': 'bad'},
-               {'ids': ['unknown']}, {'id': 'p1'}, {'parts': [123]}]
+               {'ids': ['unknown']}, {'id': 'p1'}, {'parts': [123]},
+               {'question': 'Q', 'passages': [dict(PASSAGES[0], text='forged')]}]
         for value in bad:
             with self.subTest(value=value), self.assertRaises(ProvenanceError):
                 PassageTracker(PASSAGES).render(value)
@@ -174,7 +175,7 @@ class TrackedRuntimeTests(Fixture):
                 tracker = PassageTracker(PASSAGES)
                 with patch('llm_client.load_dotenv'):
                     run = GeminiRun(client=Mock(models=self.models))
-                backend = SharedRunBackend(run, provenance=tracker)
+                backend = SharedRunBackend(run, tracker=tracker)
                 runtime = DockerRuntime(tracker=tracker)
                 with self.assertRaises(ProvenanceError):
                     with runtime.question_scope(backend):
@@ -189,8 +190,9 @@ class TrackedRuntimeTests(Fixture):
         self.models.generate_content.side_effect = [
             response("```repl\na = llm_query_batched([compose('Summarize ', excerpt('p1', end=5)), compose('Summarize ', excerpt('p2'))])\nb = rlm_query('Extract', compose(excerpt('p1', field='title')))\nanswer.update(content=b, ready=True)\n```"),
             response('first'), response('second'), response('leaf')]
-        result = SharedRunRLM(self.backend, environment_factory=self.runtime, max_depth=1).completion(
-            {'question': 'Q', 'passages': PASSAGES}, root_prompt='Q')
+        with self.runtime.question_scope(self.backend):
+            result = SharedRunRLM(self.backend, self.runtime, max_depth=1).completion(
+                {'question': 'Q', 'passages': PASSAGES}, root_prompt='Q')
         self.assertEqual(result.response, 'leaf')
         self.assertEqual([call['passage_ids'] for call in self.run.calls], [[], ['p1'], ['p2'], ['p1']])
         self.assertEqual(self.run.result()['total_tokens'], 60)
@@ -202,8 +204,9 @@ class TrackedRuntimeTests(Fixture):
             response("```repl\nanswer.update(content='child done', ready=True)\n```"),
             response("```repl\nshow('continue')\n```"),
             response("```repl\nanswer.update(content='done', ready=True)\n```")]
-        result = SharedRunRLM(self.backend, environment_factory=self.runtime, max_depth=2).completion(
-            {'question': 'North', 'passages': PASSAGES}, root_prompt='North')
+        with self.runtime.question_scope(self.backend):
+            result = SharedRunRLM(self.backend, self.runtime, max_depth=2).completion(
+                {'question': 'North', 'passages': PASSAGES}, root_prompt='North')
         self.assertEqual(result.response, 'done')
         self.assertEqual([call['passage_ids'] for call in self.run.calls], [[], [], ['p2'], ['p1'], ['p1']])
         self.assertEqual(self.run.result()['accessed_passages'], ['p2', 'p1'])

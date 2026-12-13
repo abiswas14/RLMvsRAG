@@ -11,7 +11,8 @@ from google.genai import types
 from rlm.core.types import REPLResult
 
 from llm_client import BudgetExhausted, GeminiRun
-from methods.rlm_backend import SharedRunBackend, SharedRunRLM
+from methods.rlm import SharedRunBackend, SharedRunRLM
+from methods.rlm_tracking import PassageTracker
 
 
 def response(text="mock answer", total=15):
@@ -56,8 +57,8 @@ class BackendTests(unittest.TestCase):
         self.models.count_tokens.return_value = types.CountTokensResponse(total_tokens=10)
         self.models.generate_content.return_value = response()
         self.run = GeminiRun(1000, client=self.client, final_reserve=20, max_output_tokens=12)
-        self.provenance = Mock(return_value=())
-        self.backend = SharedRunBackend(self.run, provenance=self.provenance)
+        self.tracker = PassageTracker([dict(id="p1", title="Title", text="passage excerpt")])
+        self.backend = SharedRunBackend(self.run, self.tracker)
 
     def test_sdk_root_recursive_child_leaf_and_history_share_run(self):
         self.models.generate_content.side_effect = [
@@ -66,7 +67,7 @@ class BackendTests(unittest.TestCase):
             response("leaf evidence"),
             response("```repl\nfinish\n```"),
         ]
-        self.provenance.side_effect = [(), (), ("p1",), ("p1",)]
+        evidence = self.tracker.render(dict(id="p1", field="text", start=0, end=None))
         environments = []
 
         def action(kwargs, code):
@@ -74,7 +75,7 @@ class BackendTests(unittest.TestCase):
                 result = kwargs["subcall_fn"]("child task", "child context")
                 return REPLResult(stdout=result.response, stderr="", locals={})
             if code == "child_leaf":
-                result = kwargs["subcall_fn"]("leaf task", "passage excerpt")
+                result = kwargs["subcall_fn"]("leaf task", evidence)
                 return REPLResult(stdout="", stderr="", locals={}, final_answer=result.response)
             self.assertEqual(code, "finish")
             return REPLResult(stdout="", stderr="", locals={}, final_answer="done")
@@ -84,7 +85,7 @@ class BackendTests(unittest.TestCase):
             environments.append(env)
             return env
 
-        engine = SharedRunRLM(self.backend, environment_factory=environment_factory,
+        engine = SharedRunRLM(self.backend, runtime=environment_factory,
                               max_depth=2, system_prompt="Exact system instruction")
         result = engine.completion("root context", root_prompt="root question")
         self.assertEqual(result.response, "done")
@@ -153,7 +154,7 @@ class BackendTests(unittest.TestCase):
         # The child's input consumes its remaining allowance, so generation must be blocked.
         self.models.count_tokens.side_effect = [types.CountTokensResponse(total_tokens=10),
                                                types.CountTokensResponse(total_tokens=15)]
-        engine = SharedRunRLM(self.backend, environment_factory=factory)
+        engine = SharedRunRLM(self.backend, runtime=factory)
         with self.assertRaises(BudgetExhausted):
             engine.completion("root")
         with self.assertRaises(BudgetExhausted):

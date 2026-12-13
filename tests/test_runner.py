@@ -114,6 +114,6 @@ class RunnerTests(unittest.TestCase):
             with patch("sys.argv", ["runner", "--method", method, "--pilot"]), \
                     patch.object(Path, "read_bytes", read):
                 runner.main()
-            for name in ("rlm_backend.py", "rlm_runtime.py", "rlm_tracking.py"):
+            for name in ("rlm_runtime.py", "rlm_tracking.py"):
                 self.assertEqual(name in paths, method == "rlm")
         run.assert_not_called()

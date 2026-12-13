@@ -79,13 +79,11 @@ helpers = dict(llm_query=llm_query, llm_query_batched=llm_query_batched,
                rlm_query=rlm_query, rlm_query_batched=rlm_query_batched,
                SHOW_VARS=SHOW_VARS, excerpt=excerpt, compose=compose, show=show,
                passage_ids=passage_ids)
-tracking = False
 send({"type": "ready"})
 for line in wire_in:
     message = json.loads(line)
     if message["type"] == "context":
         scope["context"] = message["context"]
-        tracking = message.get("tracking", False)
         send({"type": "loaded"})
         continue
     scope.update(helpers)
@@ -98,11 +96,8 @@ for line in wire_in:
             traceback.print_exc()
     answer = scope.get("answer")
     final = answer.get("content", "") if isinstance(answer, dict) and answer.get("ready") else None
-    if final is not None and not tracking:
-        final = str(final)
     send({"type": "result", "stdout": out.getvalue(), "stderr": err.getvalue(),
-          "displays": displays, "locals": {k: type(v).__name__ for k, v in list(scope.items())[:128]
-                     if not k.startswith("_") and k not in helpers}, "final_answer": final})
+          "displays": displays, "final_answer": final})
 '''
 
 
@@ -141,12 +136,13 @@ def container_command(config: RuntimeConfig, name: str) -> list[str]:
 
 class DockerRuntime:
     """Create fresh root and child containers under one POSIX main-thread completion deadline."""
-    def __init__(self, config: RuntimeConfig | None = None, *, tracker=None):
+    def __init__(self, config: RuntimeConfig | None = None, *, tracker: PassageTracker):
         self.tracker = tracker
         self.config = config or RuntimeConfig()
         self._active = False
         self._expired = False
         self._environments = []
+        self.last_code = None
 
     @contextmanager
     def question_scope(self, backend):
@@ -154,11 +150,10 @@ class DockerRuntime:
             raise RuntimeFailure("DockerRuntime requires the POSIX main thread")
         if self._active or signal.getitimer(signal.ITIMER_REAL)[0] != 0:
             raise RuntimeFailure("DockerRuntime cannot share an active question or alarm")
-        if self.tracker is not None or isinstance(backend.provenance, PassageTracker):
-            if backend.provenance is not self.tracker:
-                raise RuntimeFailure("Runtime and backend must use the same tracker")
-            self.tracker.bind(backend)
-            self.tracker.start_question()
+        if backend.tracker is not self.tracker:
+            raise RuntimeFailure("Runtime and backend must use the same tracker")
+        self.tracker.bind(backend)
+        self.tracker.start_question()
         old_handler = signal.getsignal(signal.SIGALRM)
         self._active, self._expired = True, False
         self._environments = []
@@ -209,7 +204,7 @@ class DockerRuntime:
 
     def __call__(self, *, context_payload, lm_handler, subcall_fn, depth):
         if not self._active:
-            raise RuntimeFailure("Create environments inside SharedRunRLM.completion")
+            raise RuntimeFailure("Create environments inside runtime.question_scope")
         environment = DockerEnvironment(self, lm_handler, subcall_fn, depth)
         self._environments.append(environment)  # Register before partial startup.
         environment.setup()
@@ -287,8 +282,7 @@ class DockerEnvironment(IsolatedEnv):
 
     def load_context(self, context_payload):
         end = time.monotonic() + self.config.code_timeout
-        self._send({"type": "context", "context": context_payload,
-                    "tracking": self.runtime.tracker is not None}, end)
+        self._send({"type": "context", "context": context_payload}, end)
         if self._receive(end) != {"type": "loaded"}:
             raise RuntimeFailure("Sandbox context was not acknowledged")
 
@@ -297,32 +291,24 @@ class DockerEnvironment(IsolatedEnv):
         if frame.get("model") not in (None, self.handler.default_client.model_name):
             raise RuntimeFailure("Sandbox model override is forbidden")
         tracker = self.runtime.tracker
-        if tracker is not None:
-            frame = dict(frame)
-            if frame["type"] == "rlm":
-                frame["instruction"] = tracker.render(frame.get("instruction"), self._literals)
-                frame["context"] = tracker.render(frame.get("context"), self._literals)
-            else:
-                frame["prompt"] = tracker.render(frame.get("prompt"), self._literals)
         if frame["type"] == "rlm":
-            if not isinstance(frame.get("instruction"), str) or not isinstance(frame.get("context"), (str, list, dict)):
-                raise RuntimeFailure("Invalid recursive request")
-            return self.subcall(frame["instruction"], frame["context"], frame.get("model"))
-        if not isinstance(frame.get("prompt"), (str, list, dict)):
-            raise RuntimeFailure("Invalid model prompt")
+            instruction = tracker.render(frame.get("instruction"), self._literals)
+            context = tracker.render(frame.get("context"), self._literals)
+            return self.subcall(instruction, context, frame.get("model"))
+        prompt = tracker.render(frame.get("prompt"), self._literals)
         started = time.perf_counter()
-        response = self.handler.completion(frame["prompt"])
+        response = self.handler.completion(prompt)
         client = self.handler.default_client
-        return RLMChatCompletion(root_model=client.model_name, prompt=frame["prompt"],
+        return RLMChatCompletion(root_model=client.model_name, prompt=prompt,
                                  response=response, execution_time=time.perf_counter() - started,
                                  usage_summary=UsageSummary({client.model_name: client.get_last_usage()}))
 
     def execute_code(self, code):
         if self._cleaned or not isinstance(code, str):
             raise RuntimeFailure("Sandbox is closed or code is not text")
+        self.runtime.last_code = code
         tracker = self.runtime.tracker
-        if tracker is not None:
-            self._literals = tracker.code_literals(code)
+        self._literals = tracker.code_literals(code)
         started = time.monotonic()
         end = started + self.config.code_timeout
         calls = []
@@ -335,23 +321,14 @@ class DockerEnvironment(IsolatedEnv):
                     host_started = time.monotonic()
                     completion = self._model_request(frame)
                     calls.append(completion)
-                    if tracker is not None:
-                        tracker.approve(completion.response)
+                    tracker.approve(completion.response)
                     end += time.monotonic() - host_started
                     self._send({"response": completion.response}, end)
                 elif kind == "result":
-                    if (not isinstance(frame.get("stdout"), str) or
-                            not isinstance(frame.get("stderr"), str) or
-                            not isinstance(frame.get("locals"), dict) or
-                            not all(isinstance(k, str) and isinstance(v, str) for k, v in frame["locals"].items()) or
-                            (tracker is None and frame.get("final_answer") is not None and
-                             not isinstance(frame["final_answer"], str))):
+                    if not isinstance(frame.get("stdout"), str) or not isinstance(frame.get("stderr"), str):
                         raise RuntimeFailure("Malformed sandbox result")
-                    if tracker is not None:
-                        frame["stdout"], frame["final_answer"] = tracker.result(frame, self._literals)
-                        frame["locals"] = {}  # Dynamic names can contain corpus text.
-                    return REPLResult(stdout=frame["stdout"], stderr=frame["stderr"],
-                                      locals=frame["locals"], final_answer=frame.get("final_answer"),
+                    stdout, final = tracker.result(frame, self._literals)
+                    return REPLResult(stdout=stdout, stderr="", locals={}, final_answer=final,
                                       execution_time=time.monotonic() - started, rlm_calls=calls)
                 else:
                     raise RuntimeFailure("Unsupported sandbox operation")

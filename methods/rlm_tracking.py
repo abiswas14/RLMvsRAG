@@ -24,6 +24,7 @@ class SourceSpan:
 TRACKING_INSTRUCTIONS = """
 Project evidence protocol: inspect context locally with Python. To send evidence,
 use excerpt(id, field='text', start=0, end=None), compose(*parts), and show(*parts).
+At the root, show(context) lists passage IDs only; use excerpts to read their text.
 Example: show(compose('Evidence: ', excerpt('p1', start=10, end=80))).
 llm_query(compose('Summarize: ', excerpt('p1'))) and rlm_query('Summarize',
 compose(excerpt('p1'))) use the same protocol; batched helpers accept these values.
@@ -102,6 +103,10 @@ class PassageTracker:
             return value
         if not isinstance(value, dict):
             self.fail('Expected an approved literal or tracked descriptor')
+        if set(value) == {'question', 'passages'}:
+            if not isinstance(value['question'], str) or value['passages'] != list(self.passages.values()):
+                self.fail('Root inspection must match the supplied corpus')
+            return self.render({'ids': list(self.passages)}, literals, depth=depth + 1, budget=budget)
         if set(value) == {'parts'} and isinstance(value['parts'], list):
             text = ''.join(self.render(part, literals, depth=depth + 1, budget=budget) for part in value['parts'])
             self.approve(text)

@@ -37,24 +37,17 @@ The iterative and recursive methods will be project adaptations of the cited wor
 
 ### RLM progress
 
-`methods/rlm_backend.py` connects `rlms==0.1.4` to one shared `GeminiRun` for
-serialized model calls and budget accounting. Use `run.result()` for metrics.
-`methods/rlm_runtime.py` supplies `DockerRuntime()` as its environment factory:
-network-disabled containers, no host mounts or keys, 10-second code limits and a
-120-second question deadline. It requires the POSIX main thread, a running Docker
-daemon and a preloaded `python:3.11-slim` image. Pass one fresh
-`PassageTracker(passages)` as backend `provenance` and runtime `tracker` for
-verified source spans, including truncated REPL history. This project adaptation
-requires `excerpt`/`compose`/`show` for evidence; raw outbound Python strings fail
-closed. Local scans and ID lists do not count; model paraphrases are not source
-excerpts. Only response-bearing calls update exposure.
-
-`methods.rlm.answer_question` runs the SDK with depth 2 and at most 8 iterations
-per recursive invocation, then makes one concise final request. Every root, child,
-and final call shares the question's 8,000-token budget and 120-second deadline.
-Intermediate budget exhaustion can recover using observed excerpts and the final
-reserve; an oversized final prompt gets one smaller retry. Fatal errors preserve
-the shared usage record. Live answer quality and reserve sizing remain unverified.
+`methods/rlm.py` combines the QA entry point and `rlms==0.1.4` integration using
+one `GeminiRun` for root, child, and final calls under the 8,000-token budget.
+The SDK runs at depth 2 with at most 8 iterations per invocation; budget recovery
+uses observed excerpts and the final reserve. Results preserve the shared metrics.
+`rlm_runtime.py` isolates Python in network-disabled Docker containers without host
+mounts or keys, with 10-second code limits and a 120-second deadline including the
+final call. It requires the POSIX main thread, Docker and a local `python:3.11-slim` image.
+`rlm_tracking.py` tracks source spans through truncation using `excerpt`/`compose`/`show`;
+root `show(context)` lists IDs without exposing passage text.
+untracked output is rejected. Local scans, ID lists and model paraphrases do not
+count as source exposure. Live answer quality and reserve sizing remain unverified.
 
 Verify offline with `python -m unittest discover -s tests -p 'test_rlm*.py' -v`.
 Opt into Docker isolation checks with `RLM_DOCKER_TESTS=1` before that command;

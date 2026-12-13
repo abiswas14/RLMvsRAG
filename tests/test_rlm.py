@@ -1,5 +1,6 @@
 """Offline QA integration using the real SDK and a trusted worker fixture, not a sandbox."""
 import subprocess
+import json
 import sys
 import time
 import unittest
@@ -102,6 +103,21 @@ class RlmTests(unittest.TestCase):
         self.assertEqual(result["calls"][-1]["passage_ids"], ["p1"])
         self.assertIn(PASSAGES[0]["text"], self.models.generate_content.call_args.kwargs["contents"])
 
+    def test_root_context_inspection_exposes_only_ids_before_selected_evidence(self):
+        self.models.generate_content.side_effect = [
+            response("```repl\nshow(context)\n```"),
+            response("```repl\nshow(excerpt('p1'))\n```"),
+            response("```repl\nanswer.update(content='Lima', ready=True)\n```"), response("Lima")]
+        result = answer_question("Where was Mira born?", PASSAGES)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["answer"], "Lima")
+        self.assertEqual(result["total_tokens"], 60)
+        self.assertEqual([c["passage_ids"] for c in result["calls"]], [[], [], ["p1"], []])
+        history = json.loads(self.models.generate_content.call_args_list[1].kwargs["contents"])
+        self.assertIn('["p1", "p2"]', history[-2]["content"])
+        for passage in PASSAGES:
+            self.assertNotIn(passage["text"], str(history))
+
     def test_final_prompt_shrinks_or_refuses_without_fabricated_access(self):
         self.models.count_tokens.side_effect = [count(10), count(10), count(8000), count(10)]
         self.models.generate_content.side_effect = [
@@ -133,6 +149,10 @@ class RlmTests(unittest.TestCase):
                 self.assertEqual(result["answer"], "")
                 self.assertEqual(result["num_calls"], 1)
                 self.assertEqual(result["total_tokens"], None if failure == "api" else 15)
+                if failure == "provenance":
+                    self.assertEqual(result["last_repl_code"], "print(context['passages'][0]['text'])")
+                else:
+                    self.assertNotIn("last_repl_code", result)
         cleanup = DockerEnvironment.cleanup
         failed = False
 
