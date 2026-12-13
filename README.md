@@ -33,7 +33,7 @@ Once the shared commit lands on main, start from updated main with `git switch -
 | `iterative-rag` | In `methods/iterative_rag.py`, reuse one BM25 index, generate follow-up queries from previous evidence, bound iterations and save budget for a final call. |
 | `rlm` | In `methods/rlm.py`, isolate Python execution, limit time and depth, and pass the same run to every child. Serialize model requests. Never expose keys, files or labels to generated code. |
 
-The iterative and recursive methods will be project adaptations of the cited work. The shared runner supports all three interfaces. Live experiments are pending.
+The iterative and recursive methods are project adaptations of the cited work. The shared runner supports all three interfaces; the RLM evaluation results are linked below.
 
 ### RLM progress
 
@@ -47,7 +47,7 @@ final call. It requires the POSIX main thread, Docker and a local `python:3.11-s
 `rlm_tracking.py` tracks source spans through truncation using `excerpt`/`compose`/`show`;
 root `show(context)` describes the corpus structure without listing passages.
 Invalid displays receive safe correction feedback; untracked model inputs are rejected.
-Local scans, ID lists and model paraphrases do not count as source exposure; pilot quality remains under evaluation.
+Local scans, ID lists and model paraphrases do not count as source exposure; the frozen evaluation retains all successful and failed runs.
 
 Verify offline with `python -m unittest discover -s tests -p 'test_rlm*.py' -v`.
 Opt into Docker isolation checks with `RLM_DOCKER_TESTS=1` before that command;
@@ -224,6 +224,8 @@ Keep every run. Our primary summary scores failed or blank answers as zero F1 an
 4. Save one JSONL record per run under `results/`. Include the question ID, hop count, distractor count, method, model, seed, and returned fields. Keep reference answers, aliases, and supporting IDs in a separate evaluation file keyed by instance ID.
 
 ## Planned analysis
+
+RLM evaluation: [results and verification](RLM_RESULTS.md) · [technical summary](RLM_SUMMARY.md) · [sanitized results package](results/rlm_share.zip).
 
 Compare each method's change in mean answer F1 from 5 to 100 distractors on the same questions. Use paired bootstrap intervals by resampling question IDs together across methods and conditions.
 
