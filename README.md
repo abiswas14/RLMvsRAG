@@ -39,12 +39,15 @@ The iterative and recursive methods will be project adaptations of the cited wor
 
 `methods/rlm_backend.py` connects `rlms==0.1.4` to one shared `GeminiRun` for
 serialized model calls and budget accounting. Use `run.result()` for metrics.
-The QA method, isolated execution and automatic passage tracking are still pending;
-adapter interfaces are documented in the module.
+`methods/rlm_runtime.py` supplies `DockerRuntime()` as its environment factory:
+network-disabled containers, no host mounts or keys, 10-second code limits and a
+120-second root-completion deadline. It requires the POSIX main thread, a running Docker
+daemon and a preloaded `python:3.11-slim` image. The QA method and automatic
+passage tracking remain pending.
 
-After installing requirements, verify the adapter offline with
-`python -m unittest discover -s tests -p 'test_rlm_backend.py' -v`.
-These tests use mocked model responses and require no API key.
+Verify offline with `python -m unittest discover -s tests -p 'test_rlm*.py' -v`.
+Opt into Docker isolation checks with `RLM_DOCKER_TESTS=1` before that command;
+all model responses are mocked and no API key is needed.
 
 ## Generate the evaluation dataset
 

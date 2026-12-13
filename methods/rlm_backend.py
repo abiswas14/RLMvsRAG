@@ -1,4 +1,4 @@
-"""rlms 0.1.4 transport bridge; the QA method and isolated REPL are not implemented.
+"""rlms 0.1.4 transport bridge; the QA method is not implemented.
 
 The SDK has a BaseLM injection seam in LMHandler, but RLM's native factory and
 recursive constructor bypass it. SharedRunRLM replaces just those construction
@@ -6,7 +6,7 @@ paths. Never instantiate the SDK's native Gemini backend for this project.
 """
 import asyncio
 from collections.abc import Callable, Iterable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from importlib.metadata import version
 import json
@@ -140,7 +140,8 @@ class SharedRunRLM(RLM):
     context_payload, lm_handler, subcall_fn and depth. It returns an SDK BaseEnv
     compatible object. If it needs sockets it must call lm_handler.start(); this
     bridge stops the handler and cleans up the environment on exit. There is no
-    default environment: executing generated code safely is a later milestone.
+    default environment: use DockerRuntime for isolated generated code. A factory
+    may provide question_scope(backend), entered only for the root completion.
 
     Unsupported upstream options (alternate providers, persistence, compaction,
     streaming and SDK budgets) are intentionally not exposed. Use run.result()
@@ -163,13 +164,15 @@ class SharedRunRLM(RLM):
         )
 
     def completion(self, prompt: Prompt, root_prompt: str | None = None) -> RLMChatCompletion:
-        self.shared_backend.raise_if_failed()
-        try:
-            return super().completion(prompt, root_prompt=root_prompt)
-        finally:
-            # Upstream catches child/socket errors, sometimes returning an
-            # apparent final answer. Never let that hide a shared-run failure.
+        scope = getattr(self.environment_factory, "question_scope", None)
+        with scope(self.shared_backend) if self.depth == 0 and scope else nullcontext():
             self.shared_backend.raise_if_failed()
+            try:
+                return super().completion(prompt, root_prompt=root_prompt)
+            finally:
+                # Upstream catches child/socket errors, sometimes returning an
+                # apparent final answer. Never let that hide a shared-run failure.
+                self.shared_backend.raise_if_failed()
 
     @contextmanager
     def _spawn_completion_context(self, prompt: Prompt):
