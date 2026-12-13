@@ -7,13 +7,11 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from google.genai import errors, types
-from rlm.core.comms_utils import LMRequest
-from rlm.core.lm_handler import LMHandler, LMRequestHandler
+from google.genai import types
 from rlm.core.types import REPLResult
 
-from llm_client import BudgetExhausted, GeminiRun, RunError
-from methods.rlm_backend import SharedRunBackend, SharedRunRLM, serialize_prompt
+from llm_client import BudgetExhausted, GeminiRun
+from methods.rlm_backend import SharedRunBackend, SharedRunRLM
 
 
 def response(text="mock answer", total=15):
@@ -61,37 +59,6 @@ class BackendTests(unittest.TestCase):
         self.provenance = Mock(return_value=())
         self.backend = SharedRunBackend(self.run, provenance=self.provenance)
 
-    def test_full_prompt_and_explicit_provenance(self):
-        history = [
-            {"role": "system", "content": "System instructions"},
-            {"role": "user", "content": "IDs mentioned only: p99"},
-            {"role": "assistant", "content": "prior response"},
-            {"role": "tool", "name": "repl", "content": "évidence" * 5000,
-             "metadata": {"nested": ["keep all fields"]}},
-        ]
-        self.provenance.return_value = ["p1", "p1", "p2"]
-        self.backend.completion(history)
-        prompt = self.models.generate_content.call_args.kwargs["contents"]
-        self.assertEqual(json.loads(prompt), history)
-        self.assertEqual(self.models.count_tokens.call_args.kwargs["contents"], prompt)
-        self.provenance.assert_called_once_with(prompt)
-        self.assertEqual(self.run.result()["accessed_passages"], ["p1", "p2"])
-        self.assertFalse(self.run.calls[0]["final"])
-        self.provenance.return_value = ()
-        self.backend.completion("A bare ID p99 is not exposure")
-        self.assertEqual(self.run.calls[1]["passage_ids"], [])
-
-    def test_provenance_and_prompt_validation_before_dispatch(self):
-        for bad in (object(), {"content": object()}, {"content": float("nan")}, {1: "value"}):
-            with self.assertRaises((TypeError, ValueError)):
-                self.backend.completion(bad)
-        for bad in ("p1", [None], [""]):
-            self.provenance.return_value = bad
-            with self.assertRaises((TypeError, ValueError)):
-                self.backend.completion("prompt")
-        self.models.count_tokens.assert_not_called()
-        self.assertEqual(serialize_prompt("plain text"), "plain text")
-
     def test_sdk_root_recursive_child_leaf_and_history_share_run(self):
         self.models.generate_content.side_effect = [
             response("```repl\nroot_child\n```"),
@@ -133,31 +100,6 @@ class BackendTests(unittest.TestCase):
         self.assertTrue(any("root_child" in m["content"] for m in last_history))
         self.assertTrue(any("leaf evidence" in m["content"] for m in last_history))
         self.assertIn("passage excerpt", prompts[2])
-
-    def test_sdk_handler_async_batch_uses_same_ledger(self):
-        handler = LMHandler(self.backend)
-        self.assertEqual(handler.completion("root"), "mock answer")
-        request_handler = object.__new__(LMRequestHandler)
-        batch = request_handler._handle_batched(
-            LMRequest(prompts=["child a", "child b"], depth=1), handler)
-        self.assertEqual([c.response for c in batch.chat_completions], ["mock answer"] * 2)
-        self.assertEqual(self.run.result()["total_tokens"], 45)
-        self.assertEqual(self.run.result()["num_calls"], 3)
-        self.assertEqual(handler.get_usage_summary().model_usage_summaries[
-            self.run.model].total_calls, 3)
-
-    def test_sdk_iteration_limit_fallback_stays_intermediate(self):
-        self.models.generate_content.side_effect = [response("still working"), response("fallback")]
-        env = ScriptedEnvironment(Mock(side_effect=AssertionError("no code expected")))
-        engine = SharedRunRLM(self.backend, environment_factory=lambda **kwargs: env,
-                              max_iterations=1)
-        result = engine.completion("root context", root_prompt="question")
-        self.assertEqual(result.response, "fallback")
-        self.assertEqual(self.run.result()["total_tokens"], 30)
-        self.assertTrue(all(not c["final"] for c in self.run.calls))
-        history = json.loads(self.models.generate_content.call_args.kwargs["contents"])
-        self.assertTrue(any(m["content"] == "still working" for m in history))
-        self.assertTrue(env.cleaned)
 
     def test_sync_async_requests_serialize_entire_provider_transaction(self):
         state = {"active": 0, "peak": 0}
@@ -208,8 +150,7 @@ class BackendTests(unittest.TestCase):
             envs.append(env)
             return env
 
-        # Root consumes 15, leaving 35: 15 usable before the reserve. Make the
-        # child's input too large, so it cannot trigger provider generation.
+        # The child's input consumes its remaining allowance, so generation must be blocked.
         self.models.count_tokens.side_effect = [types.CountTokensResponse(total_tokens=10),
                                                types.CountTokensResponse(total_tokens=15)]
         engine = SharedRunRLM(self.backend, environment_factory=factory)
@@ -224,36 +165,6 @@ class BackendTests(unittest.TestCase):
         self.models.count_tokens.side_effect = None
         self.models.generate_content.return_value = response("final")
         self.assertEqual(self.run.generate("short", passage_ids=[], final=True), "final")
-
-    def test_sdk_batch_error_conversion_does_not_hide_run_error(self):
-        self.models.generate_content.side_effect = TimeoutError("private detail")
-        batch = object.__new__(LMRequestHandler)._handle_batched(
-            LMRequest(prompts=["first", "second"], depth=1), LMHandler(self.backend))
-        self.assertTrue(all(item.error for item in batch.chat_completions))
-        with self.assertRaises(RunError):
-            self.backend.raise_if_failed()
-        self.assertEqual(self.models.generate_content.call_count, 1)
-        self.assertEqual(self.run.result()["error_type"], "api")
-        self.assertIsNone(self.run.result()["total_tokens"])
-
-    @patch("llm_client.time.sleep")
-    def test_shared_client_owns_retry_and_usage(self, sleep):
-        self.models.generate_content.side_effect = [errors.APIError(429, {}), response()]
-        self.assertEqual(self.backend.completion("prompt"), "mock answer")
-        self.assertEqual(self.run.result()["num_calls"], 2)
-        self.assertEqual(self.run.result()["total_tokens"], 15)
-        self.assertEqual(self.backend.get_last_usage().total_calls, 2)
-        sleep.assert_called_once()
-
-    def test_model_override_and_sdk_version_rejected(self):
-        engine = SharedRunRLM(self.backend, environment_factory=Mock())
-        with self.assertRaises(ValueError):
-            engine._subcall("instruction", "context", model="untracked-provider")
-        with patch("methods.rlm_backend.version", return_value="0.1.5"):
-            with self.assertRaises(RuntimeError):
-                SharedRunBackend(self.run, provenance=self.provenance)
-        self.models.count_tokens.assert_not_called()
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,9 +1,4 @@
-"""rlms 0.1.4 transport bridge; the QA method is not implemented.
-
-The SDK has a BaseLM injection seam in LMHandler, but RLM's native factory and
-recursive constructor bypass it. SharedRunRLM replaces just those construction
-paths. Never instantiate the SDK's native Gemini backend for this project.
-"""
+"""Route rlms 0.1.4 calls through GeminiRun instead of native provider clients."""
 import asyncio
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager, nullcontext
@@ -15,6 +10,7 @@ import time
 from typing import Any
 
 from llm_client import GeminiRun, RunError
+from methods.rlm_tracking import PassageTracker, TRACKING_INSTRUCTIONS
 from rlm import RLM
 from rlm.clients.base_lm import BaseLM
 from rlm.core.lm_handler import LMHandler
@@ -26,11 +22,7 @@ Prompt = str | dict[str, Any] | list[Any]
 
 
 def serialize_prompt(prompt: Prompt) -> str:
-    """Preserve all roles, history, fields and REPL output without truncation.
-
-    Only JSON-compatible structured prompts are supported. Reject unsupported
-    objects instead of silently dropping their contents or using lossy repr().
-    """
+    """Serialize text or JSON-compatible prompts without dropping fields or truncating content."""
     if isinstance(prompt, str):
         return prompt
     if not isinstance(prompt, (dict, list)):
@@ -53,8 +45,7 @@ def serialize_prompt(prompt: Prompt) -> str:
 
 
 def _usage(calls: list[dict]) -> ModelUsageSummary:
-    # SDK diagnostics are projections, never a second budget ledger. Actual
-    # provider totals (including unknown usage) remain exclusively in run.result().
+    # SDK summaries are diagnostic; run.result() owns authoritative usage.
     return ModelUsageSummary(
         total_calls=len(calls),
         total_input_tokens=sum(c.get("input_tokens") or 0 for c in calls),
@@ -64,13 +55,7 @@ def _usage(calls: list[dict]) -> ModelUsageSummary:
 
 
 class SharedRunBackend(BaseLM):
-    """One adapter per GeminiRun, shared by every root and recursive request.
-
-    provenance receives the complete serialized prompt and must return explicit
-    passage IDs supplied by trusted instrumentation. It must also cover repeated
-    evidence in history/output. An empty tuple explicitly means no passage text.
-    There is deliberately no default or text/ID matching heuristic.
-    """
+    """Share one GeminiRun across requests, with explicit provenance for each complete prompt."""
 
     def __init__(self, run: GeminiRun, *, provenance: Callable[[str], Iterable[str]]):
         if version("rlms") != SDK_VERSION:
@@ -80,6 +65,8 @@ class SharedRunBackend(BaseLM):
         super().__init__(model_name=run.model)
         self.run = run
         self.provenance = provenance
+        if isinstance(provenance, PassageTracker):
+            provenance.bind(self)
         self._lock = threading.RLock()
         self._failure: RunError | None = None
         self._last_usage = ContextVar(f"rlm_last_usage_{id(self)}", default=None)
@@ -91,12 +78,17 @@ class SharedRunBackend(BaseLM):
                 raise self._failure
 
     def _generate(self, prompt: Prompt) -> tuple[str, ModelUsageSummary]:
-        # Hold across provenance, count_tokens, generation, retries and ledger
-        # updates. Both async batches and separate SDK worker threads share it.
+        # Serialize provenance, counting, generation, retries, and ledger updates together.
         with self._lock:
             self.raise_if_failed()
             text = serialize_prompt(prompt)
-            supplied = self.provenance(text)
+            try:
+                supplied = self.provenance(text)
+            except RunError as exc:
+                self._failure = exc
+                if not self.run.error_type:
+                    self.run.error_type, self.run.error = "provenance", str(exc)
+                raise
             if isinstance(supplied, (str, bytes)):
                 raise TypeError("Passage provenance must be an iterable of IDs")
             ids = list(supplied)
@@ -104,12 +96,17 @@ class SharedRunBackend(BaseLM):
                 raise ValueError("Passage IDs must be nonempty strings")
             before = len(self.run.calls)
             try:
-                # SDK final/fallback responses are still reasoning calls. Only
-                # the future QA method's dedicated final call releases reserve.
+                # Only the QA method's dedicated final call releases the reserve.
                 response = self.run.generate(text, passage_ids=ids, final=False)
             except RunError as exc:
                 self._failure = exc
                 raise
+            finally:
+                if isinstance(self.provenance, PassageTracker):
+                    for call in self.run.calls[before:]:
+                        call["passage_spans"] = [dict(span) for span in self.provenance.request_spans]
+            if isinstance(self.provenance, PassageTracker):
+                self.provenance.approve(response)
             return response, _usage(self.run.calls[before:])
 
     def completion(self, prompt: Prompt) -> str:
@@ -127,26 +124,12 @@ class SharedRunBackend(BaseLM):
             return UsageSummary({self.model_name: _usage(self.run.calls)})
 
     def get_last_usage(self) -> ModelUsageSummary:
-        # The SDK's batched socket handler asks outside the async tasks, where
-        # no single task's last usage exists. Its per-item summaries may be zero;
-        # get_usage_summary() and, authoritatively, run.result() remain accurate.
+        # Batch diagnostics may be stale outside their async tasks; use run.result() for totals.
         return self._last_usage.get() or _usage([])
 
 
 class SharedRunRLM(RLM):
-    """Narrow construction bridge for the pinned SDK, with no native factories.
-
-    environment_factory is trusted host code called with keyword arguments
-    context_payload, lm_handler, subcall_fn and depth. It returns an SDK BaseEnv
-    compatible object. If it needs sockets it must call lm_handler.start(); this
-    bridge stops the handler and cleans up the environment on exit. There is no
-    default environment: use DockerRuntime for isolated generated code. A factory
-    may provide question_scope(backend), entered only for the root completion.
-
-    Unsupported upstream options (alternate providers, persistence, compaction,
-    streaming and SDK budgets) are intentionally not exposed. Use run.result()
-    for authoritative metrics; the SDK's usage summaries are diagnostic only.
-    """
+    """Inject one shared backend and an explicit environment factory into the pinned SDK."""
 
     def __init__(self, backend: SharedRunBackend, *, environment_factory: Callable,
                  max_depth: int = 1, max_iterations: int = 30,
@@ -164,15 +147,22 @@ class SharedRunRLM(RLM):
         )
 
     def completion(self, prompt: Prompt, root_prompt: str | None = None) -> RLMChatCompletion:
+        if self.depth == 0 and isinstance(self.shared_backend.provenance, PassageTracker):
+            self.shared_backend.provenance.approve(root_prompt)
         scope = getattr(self.environment_factory, "question_scope", None)
         with scope(self.shared_backend) if self.depth == 0 and scope else nullcontext():
             self.shared_backend.raise_if_failed()
             try:
                 return super().completion(prompt, root_prompt=root_prompt)
             finally:
-                # Upstream catches child/socket errors, sometimes returning an
-                # apparent final answer. Never let that hide a shared-run failure.
+                # Restore failures that the SDK may have converted into answer text.
                 self.shared_backend.raise_if_failed()
+
+    def _setup_prompt(self, prompt, root_prompt=None):
+        messages = super()._setup_prompt(prompt, root_prompt=root_prompt)
+        if isinstance(self.shared_backend.provenance, PassageTracker):
+            messages[0]["content"] += "\n\n" + TRACKING_INSTRUCTIONS
+        return messages
 
     @contextmanager
     def _spawn_completion_context(self, prompt: Prompt):

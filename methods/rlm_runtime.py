@@ -1,16 +1,4 @@
-"""Isolated rlms environment: JSON-only stdio, no host mounts or network.
-
-Use DockerRuntime as SharedRunRLM's environment_factory. Run completion on the
-POSIX main thread with no existing ITIMER_REAL timer. A trusted Python 3.11+
-image must already be available locally; this module never pulls or installs.
-The code timer excludes host-mediated model calls; the question timer includes
-one root completion. The future QA method must also bound its final-answer call.
-Docker cleanup has a separate bounded grace period.
-
-Upstream DockerREPL 0.1.4 bind-mounts state, exposes a network proxy, installs
-packages and has unbounded exec calls. Its transport cannot provide this policy.
-We retain the SDK loop, BaseEnv/REPLResult contract and shared backend instead.
-"""
+"""Run isolated Docker REPLs with JSON transport, bounded execution, and host-mediated model calls."""
 from contextlib import contextmanager
 from dataclasses import dataclass
 import json
@@ -24,6 +12,7 @@ import time
 import uuid
 
 from llm_client import RunError
+from methods.rlm_tracking import PassageTracker
 from rlm.core.types import REPLResult, RLMChatCompletion, UsageSummary
 from rlm.environments.base_env import IsolatedEnv
 
@@ -36,9 +25,7 @@ class RuntimeDeadline(RuntimeFailure):
     """The code execution or overall question deadline expired."""
 
 
-# This trusted scaffold is sent as argv, never executed on the host. Generated
-# code can modify its own interpreter: Docker, not Python globals, is the
-# security boundary. The host treats *every* returned frame as untrusted JSON.
+# Docker isolates this worker; all returned JSON is untrusted.
 _WORKER = r'''
 import contextlib, io, json, sys, traceback
 wire_in, wire_out = sys.stdin, sys.stdout
@@ -66,6 +53,19 @@ def rlm_query(instruction, context, model=None):
 def rlm_query_batched(queries, model=None):
     return [rlm_query(instruction, context, model) for instruction, context in queries]
 
+def excerpt(id, field="text", start=0, end=None):
+    return dict(id=id, field=field, start=start, end=end)
+
+def compose(*parts):
+    return {"parts": list(parts)}
+
+def passage_ids(values):
+    return {"ids": list(values)}
+
+def show(*parts):
+    displays.append(compose(*parts))
+    print("\x1eDISPLAY:" + str(len(displays) - 1) + "\x1f")
+
 class Output(io.StringIO):
     def write(self, value):
         room = max(0, 65536 - self.tell())
@@ -77,31 +77,38 @@ def SHOW_VARS():
     return {k: type(v).__name__ for k, v in scope.items() if not k.startswith("_")}
 helpers = dict(llm_query=llm_query, llm_query_batched=llm_query_batched,
                rlm_query=rlm_query, rlm_query_batched=rlm_query_batched,
-               SHOW_VARS=SHOW_VARS)
+               SHOW_VARS=SHOW_VARS, excerpt=excerpt, compose=compose, show=show,
+               passage_ids=passage_ids)
+tracking = False
 send({"type": "ready"})
 for line in wire_in:
     message = json.loads(line)
     if message["type"] == "context":
         scope["context"] = message["context"]
+        tracking = message.get("tracking", False)
         send({"type": "loaded"})
         continue
     scope.update(helpers)
     out, err = Output(), Output()
+    displays = []
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
             exec(message["code"], scope, scope)
         except BaseException:
             traceback.print_exc()
     answer = scope.get("answer")
-    final = str(answer.get("content", "")) if isinstance(answer, dict) and answer.get("ready") else None
+    final = answer.get("content", "") if isinstance(answer, dict) and answer.get("ready") else None
+    if final is not None and not tracking:
+        final = str(final)
     send({"type": "result", "stdout": out.getvalue(), "stderr": err.getvalue(),
-          "locals": {k: type(v).__name__ for k, v in list(scope.items())[:128]
+          "displays": displays, "locals": {k: type(v).__name__ for k, v in list(scope.items())[:128]
                      if not k.startswith("_") and k not in helpers}, "final_answer": final})
 '''
 
 
 @dataclass(frozen=True)
 class RuntimeConfig:
+    """Bound code time excluding model calls, root-completion time including them, and cleanup time separately."""
     image: str = "python:3.11-slim"
     code_timeout: float = 10.0
     question_timeout: float = 120.0
@@ -133,12 +140,9 @@ def container_command(config: RuntimeConfig, name: str) -> list[str]:
 
 
 class DockerRuntime:
-    """Factory shared by root/children; one fresh container per RLM environment.
-
-    The root question owns the alarm and all child environments. No model
-    worker threads survive the deadline. Use a fresh GeminiRun per question.
-    """
-    def __init__(self, config: RuntimeConfig | None = None):
+    """Create fresh root and child containers under one POSIX main-thread completion deadline."""
+    def __init__(self, config: RuntimeConfig | None = None, *, tracker=None):
+        self.tracker = tracker
         self.config = config or RuntimeConfig()
         self._active = False
         self._expired = False
@@ -150,6 +154,11 @@ class DockerRuntime:
             raise RuntimeFailure("DockerRuntime requires the POSIX main thread")
         if self._active or signal.getitimer(signal.ITIMER_REAL)[0] != 0:
             raise RuntimeFailure("DockerRuntime cannot share an active question or alarm")
+        if self.tracker is not None or isinstance(backend.provenance, PassageTracker):
+            if backend.provenance is not self.tracker:
+                raise RuntimeFailure("Runtime and backend must use the same tracker")
+            self.tracker.bind(backend)
+            self.tracker.start_question()
         old_handler = signal.getsignal(signal.SIGALRM)
         self._active, self._expired = True, False
         self._environments = []
@@ -167,8 +176,7 @@ class DockerRuntime:
                     raise RuntimeDeadline("RLM question deadline exceeded")
             finally:
                 signal.setitimer(signal.ITIMER_REAL, 0)
-                # Retry any cleanup interrupted by the question alarm. Attempt
-                # every container even if the daemon fails for one of them.
+                # Retry interrupted cleanup for every container, even if one removal fails.
                 failures = []
                 for environment in reversed(self._environments):
                     try:
@@ -181,9 +189,7 @@ class DockerRuntime:
                                          "; " + "; ".join(str(exc) for exc in failures)) from failures[0]
         except BaseException as exc:
             if self._expired or isinstance(exc, RuntimeDeadline):
-                # An asynchronous alarm can land between response bookkeeping
-                # statements. Reconcile only the existing authoritative ledger;
-                # never turn an interrupted/unknown attempt into zero usage.
+                # Reconcile interrupted bookkeeping while preserving unknown usage.
                 totals = [call.get("total_tokens") for call in backend.run.calls]
                 backend.run.unknown |= any(total is None for total in totals)
                 backend.run.used = sum(total for total in totals
@@ -221,6 +227,7 @@ class DockerEnvironment(IsolatedEnv):
         self._buffer = bytearray()
         self._cleaned = False
         self._started = False
+        self._literals = frozenset()
 
     def setup(self):
         self._started = True
@@ -280,15 +287,23 @@ class DockerEnvironment(IsolatedEnv):
 
     def load_context(self, context_payload):
         end = time.monotonic() + self.config.code_timeout
-        self._send({"type": "context", "context": context_payload}, end)
+        self._send({"type": "context", "context": context_payload,
+                    "tracking": self.runtime.tracker is not None}, end)
         if self._receive(end) != {"type": "loaded"}:
             raise RuntimeFailure("Sandbox context was not acknowledged")
 
     def _model_request(self, frame):
-        # The container chooses prompt data only, never backend, run, depth,
-        # callable, URL or filesystem path. Batch helpers issue these serially.
+        # Container requests select prompt data only; host configuration stays fixed.
         if frame.get("model") not in (None, self.handler.default_client.model_name):
             raise RuntimeFailure("Sandbox model override is forbidden")
+        tracker = self.runtime.tracker
+        if tracker is not None:
+            frame = dict(frame)
+            if frame["type"] == "rlm":
+                frame["instruction"] = tracker.render(frame.get("instruction"), self._literals)
+                frame["context"] = tracker.render(frame.get("context"), self._literals)
+            else:
+                frame["prompt"] = tracker.render(frame.get("prompt"), self._literals)
         if frame["type"] == "rlm":
             if not isinstance(frame.get("instruction"), str) or not isinstance(frame.get("context"), (str, list, dict)):
                 raise RuntimeFailure("Invalid recursive request")
@@ -305,6 +320,9 @@ class DockerEnvironment(IsolatedEnv):
     def execute_code(self, code):
         if self._cleaned or not isinstance(code, str):
             raise RuntimeFailure("Sandbox is closed or code is not text")
+        tracker = self.runtime.tracker
+        if tracker is not None:
+            self._literals = tracker.code_literals(code)
         started = time.monotonic()
         end = started + self.config.code_timeout
         calls = []
@@ -317,6 +335,8 @@ class DockerEnvironment(IsolatedEnv):
                     host_started = time.monotonic()
                     completion = self._model_request(frame)
                     calls.append(completion)
+                    if tracker is not None:
+                        tracker.approve(completion.response)
                     end += time.monotonic() - host_started
                     self._send({"response": completion.response}, end)
                 elif kind == "result":
@@ -324,8 +344,12 @@ class DockerEnvironment(IsolatedEnv):
                             not isinstance(frame.get("stderr"), str) or
                             not isinstance(frame.get("locals"), dict) or
                             not all(isinstance(k, str) and isinstance(v, str) for k, v in frame["locals"].items()) or
-                            frame.get("final_answer") is not None and not isinstance(frame["final_answer"], str)):
+                            (tracker is None and frame.get("final_answer") is not None and
+                             not isinstance(frame["final_answer"], str))):
                         raise RuntimeFailure("Malformed sandbox result")
+                    if tracker is not None:
+                        frame["stdout"], frame["final_answer"] = tracker.result(frame, self._literals)
+                        frame["locals"] = {}  # Dynamic names can contain corpus text.
                     return REPLResult(stdout=frame["stdout"], stderr=frame["stderr"],
                                       locals=frame["locals"], final_answer=frame.get("final_answer"),
                                       execution_time=time.monotonic() - started, rlm_calls=calls)
@@ -351,8 +375,7 @@ class DockerEnvironment(IsolatedEnv):
             remaining = end - time.monotonic()
             if remaining <= 0:
                 raise RuntimeFailure(last_error)
-            # The attached worker may exit on stdin closure, letting --rm win
-            # the race. Confirm absence instead of relying on the rm error text.
+            # Confirm absence because automatic removal can race with docker rm.
             inspected = subprocess.run(
                 ["docker", "container", "inspect", "--format", "{{.Id}}", self.name],
                 capture_output=True, text=True, timeout=remaining)
@@ -362,16 +385,14 @@ class DockerEnvironment(IsolatedEnv):
                     return
                 raise RuntimeFailure(last_error + "; cannot verify removal: " +
                                      (diagnostic or f"inspect exited {inspected.returncode}")[:1000])
-            # It still exists; removal may be underway. Retry only within the
-            # original cleanup allowance, never with a fresh timeout per attempt.
+            # Retry pending removal within the original cleanup deadline.
             time.sleep(min(0.05, max(0, end - time.monotonic())))
 
     def cleanup(self):
         if self._cleaned:
             return
         failures = []
-        # Stop/reap the attached client BEFORE the final named removal: a
-        # still-starting `docker run` must not create a container after rm.
+        # Reap the client before removal to prevent a late container startup.
         if self.process is not None:
             try:
                 if self.process.poll() is None:

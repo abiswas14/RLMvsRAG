@@ -42,8 +42,12 @@ serialized model calls and budget accounting. Use `run.result()` for metrics.
 `methods/rlm_runtime.py` supplies `DockerRuntime()` as its environment factory:
 network-disabled containers, no host mounts or keys, 10-second code limits and a
 120-second root-completion deadline. It requires the POSIX main thread, a running Docker
-daemon and a preloaded `python:3.11-slim` image. The QA method and automatic
-passage tracking remain pending.
+daemon and a preloaded `python:3.11-slim` image. Pass one fresh
+`PassageTracker(passages)` as backend `provenance` and runtime `tracker` for
+verified source spans, including truncated REPL history. This project adaptation
+requires `excerpt`/`compose`/`show` for evidence; raw outbound Python strings fail
+closed. Local scans and ID lists do not count; model paraphrases are not source
+excerpts. Only response-bearing calls update exposure. The QA method remains pending.
 
 Verify offline with `python -m unittest discover -s tests -p 'test_rlm*.py' -v`.
 Opt into Docker isolation checks with `RLM_DOCKER_TESTS=1` before that command;
