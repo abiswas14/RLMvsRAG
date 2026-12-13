@@ -7,6 +7,12 @@ How does adding irrelevant passages affect multi-hop question answering when sin
 
 **Phase 2** provides a reproducible dataset builder, offline fixtures, BM25, scoring and a shared Gemini client. Single-pass RAG is implemented. Iterative RAG and RLM remain stubs. The proposal pilot used only five two-hop questions. Its implementation is absent here. This project varies candidate corpus noise. The number of tokens that actually reaches the model can differ by method.
 
+## Single-pass RAG results
+
+[Full results](SINGLE_RAG_RESULTS.md) · [Technical summary](SINGLE_RAG_SUMMARY.md) · [Sanitized ZIP](results/single_rag_share.zip) · [Reproduce offline](#reproduce-the-single-pass-results-offline)
+
+Across 600 instances, mean answer F1 fell from 64.43% at 5 distractors to 27.73% at 100. The paired 95% bootstrap interval for the decrease was 29.65 to 43.93 percentage points.
+
 ## Setup
 
 Use Python 3.11 from the repository root. On macOS or Linux run
@@ -130,7 +136,7 @@ repeat request. Model, method, seed, code or dataset fingerprint mismatches
 require a different log. Review error records before adding `--retry-errors`,
 which appends new attempts only for errors. Successful and budget-exhausted
 instances remain terminal. Summaries use the latest attempt per selected instance.
-`answer` is the prediction, `num_calls` counts generation attempts and
+`answer` is the prediction, `num_calls` counts generation attempts within that invocation and
 `count_requests` records token-count requests. Worker startup is excluded from
 the method's reported latency.
 
@@ -162,7 +168,7 @@ Pass only the question string and ordered passages with string fields `id`, `tit
 
 Pass the IDs of **every passage whose content reaches the model** in each prompt, including excerpts, repeated text and recursive calls. Use an empty list for a prompt without passages. The client unions IDs from calls with responses. Local searches, programmatic scans, rejected prompts and mere ID lists do not count. Access measures exposure, not whether the model used the evidence.
 
-Required result fields are `answer` (string), `accessed_passages` (unique IDs), `total_tokens` (integer or null if unknown), `num_calls` (generation attempts including retries), `latency` (elapsed seconds), and `status` (`ok`, `budget_exhausted`, `error`). Preserve all extra fields, including settings, error type, known usage, overrun, count requests and per-attempt metadata.
+Required result fields are `answer` (string), `accessed_passages` (unique IDs), `total_tokens` (integer or null if unknown), `num_calls` (generation attempts including retries within that invocation), `latency` (elapsed seconds), and `status` (`ok`, `budget_exhausted`, `error`). Preserve all extra fields, including settings, error type, known usage, overrun, count requests and per-attempt metadata.
 
 ## Budget and errors
 
@@ -216,3 +222,15 @@ Also report normalized exact match, supporting-passage recall (fraction of gold 
 - [MuSiQue: Multihop Questions via Single-hop Question Composition](https://aclanthology.org/2022.tacl-1.31/)
 - [Interleaving Retrieval with Chain-of-Thought Reasoning for Knowledge-Intensive Multi-Step Questions](https://aclanthology.org/2023.acl-long.557/)
 - [Recursive Language Models](https://arxiv.org/abs/2512.24601)
+
+## Reproduce the single-pass results offline
+
+The [sanitized results](results/single_rag_share/) are included in this checkout. With the project environment active, run the following from the repository root.
+
+```bash
+python results/single_rag_share/analyze_single_rag.py
+```
+
+The archive includes the script, scored predictions and settings. The command verifies the prediction checksum and rebuilds the aggregate JSON and three CSV tables, including the paired bootstrap intervals. Add `--labels data/generated/labels.json` to independently rescore answers and evidence access using the frozen labels. Neither command calls Gemini.
+
+Use `all_generation_attempts` for comparisons including retries across invocations. The 600 final invocations recorded 628 attempts. Earlier failed invocations added 53 for a total of 681 (1.135 per instance). Token-count requests are separate. The package excludes evaluation labels and passages. Keep all predictions and scores outside the method environment.
