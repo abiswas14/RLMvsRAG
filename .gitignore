@@ -11,6 +11,8 @@ data/generated/
 data/raw/
 results/*
 !results/.gitkeep
+!results/rlm_share/
+!results/rlm_share.zip
 .mypy_cache/
 .ruff_cache/
 .ipynb_checkpoints/

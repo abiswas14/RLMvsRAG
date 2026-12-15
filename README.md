@@ -5,8 +5,7 @@ Aalif Biswas, Brandon Nunez, Ifaz Howlader
 
 How does adding irrelevant passages affect multi-hop question answering when single-pass RAG, iterative RAG, and a recursive language model (RLM) share the same token budget?
 
-**Phase 2** provides a reproducible dataset builder, offline fixtures, BM25, scoring and a shared Gemini client. Single-pass and iterative RAG are implemented. The proposal pilot used only five two-hop questions. Its implementation is absent here. This project varies candidate corpus noise. The number of tokens that actually reaches the model can differ by method.
-
+**Phase 2** provides a reproducible dataset builder, offline fixtures, BM25, scoring and a shared Gemini client. Single-pass RAG, Iterative RAG and RLM are implemented. The proposal pilot used only five two-hop questions. Its implementation is absent here. This project varies candidate corpus noise. The number of tokens that actually reaches the model can differ by method.
 ## Single-pass RAG results
 
 [Full results](SINGLE_RAG_RESULTS.md) · [Technical summary](SINGLE_RAG_SUMMARY.md) · [Sanitized ZIP](results/single_rag_share.zip) · [Reproduce offline](#reproduce-the-single-pass-results-offline)
@@ -39,6 +38,25 @@ Once the shared commit lands on main, start from updated main with `git switch -
 | `iterative-rag` | In `methods/iterative_rag.py`, reuse one BM25 index, generate follow-up queries from previous evidence, bound iterations and save budget for a final call. |
 | `rlm` | In `methods/rlm.py`, isolate Python execution, limit time and depth, and pass the same run to every child. Serialize model requests. Never expose keys, files or labels to generated code. |
 
+The iterative and recursive methods are project adaptations of the cited work. The shared runner supports all three interfaces; the RLM evaluation results are linked below.
+
+### RLM
+
+`methods/rlm.py` combines the QA entry point and `rlms==0.1.4` integration using
+one `GeminiRun` for root, child, and final calls under the 8,000-token budget.
+The SDK runs at depth 2 with at most 8 iterations per invocation; budget recovery
+retains observed excerpts and shortens them only when the final prompt will not fit.
+`rlm_runtime.py` isolates Python in network-disabled Docker containers without host
+mounts or keys, with 10-second code limits and a 120-second deadline including the
+final call. It requires the POSIX main thread, Docker and a local `python:3.11-slim` image.
+`rlm_tracking.py` tracks source spans through truncation using `excerpt`/`compose`/`show`;
+root `show(context)` describes the corpus structure without listing passages.
+Invalid displays receive safe correction feedback; untracked model inputs are rejected.
+Local scans, ID lists and model paraphrases do not count as source exposure; the frozen evaluation retains all successful and failed runs.
+
+Verify offline with `python -m unittest discover -s tests -p 'test_rlm*.py' -v`.
+Opt into Docker isolation checks with `RLM_DOCKER_TESTS=1` before that command;
+all model responses are mocked and no API key is needed.
 The shared runner supports all three interfaces. Iterative RAG completed all 600 evaluation instances. See [results](ITERATIVE_RAG_RESULTS.md), [summary](ITERATIVE_RAG_SUMMARY.md) and [offline analysis](results/iterative_rag_share/README.md).
 
 ## Iterative RAG
@@ -224,6 +242,8 @@ Keep every run. Our primary summary scores failed or blank answers as zero F1 an
 4. Save one JSONL record per run under `results/`. Include the question ID, hop count, distractor count, method, model, seed, and returned fields. Keep reference answers, aliases, and supporting IDs in a separate evaluation file keyed by instance ID.
 
 ## Planned analysis
+
+RLM evaluation: [results and verification](RLM_RESULTS.md) · [technical summary](RLM_SUMMARY.md) · [sanitized results package](results/rlm_share.zip).
 
 Compare each method's change in mean answer F1 from 5 to 100 distractors on the same questions. Use paired bootstrap intervals by resampling question IDs together across methods and conditions.
 

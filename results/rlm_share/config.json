@@ -1,0 +1,59 @@
+{
+  "method": "rlm",
+  "model": "gemini-3.5-flash-lite",
+  "seed": 42,
+  "split": "evaluation",
+  "code_sha256": "0cf42774883e09ffe0216d0c7d7dc2608eb5a52452551de26cd2f77719486a5d",
+  "dataset_sha256": "30e662085f7c7ba9508b4db02e61401aaedf441ca3f366e85ddb3caaf58b9e2f",
+  "token_budget": 8000,
+  "commit": "3b3bd420613fedc95b10afb5de712253d2ee27bd",
+  "input_sha256": "deff8d90766bffc62562ff2b7e4356a420b737dc37e545adc10d96e3f414583a",
+  "label_sha256": "9ad97c6c76d23b9e2a99e5b44bcabc068f28d4ce1061efd0eb360f1a04909503",
+  "raw_sha256": "f57fa908d484eba1f382df8b57da039f2a7dbc6ee54d76635150cbf134333439",
+  "predictions_sha256": "20b629045c431e4506b6735f11b0c1faa8d918e746fb25cbd05b084edde66b86",
+  "dataset": "MuSiQue-Ans v1.0 dev",
+  "questions_per_hop": 50,
+  "hops": [
+    2,
+    3,
+    4
+  ],
+  "distractor_counts": [
+    5,
+    25,
+    50,
+    100
+  ],
+  "bootstrap_seed": 42,
+  "bootstrap_draws": 10000,
+  "bootstrap_definition": "Paired percentile interval, 100 minus 5, sampled question IDs with replacement",
+  "generation_candidates": 1,
+  "model_version": [
+    "gemini-3.5-flash-lite"
+  ],
+  "rlms_version": "0.1.4",
+  "max_depth": 2,
+  "max_iterations_per_invocation": 8,
+  "max_concurrent_subcalls": 1,
+  "orchestrator": false,
+  "runtime_image": "python:3.11-slim",
+  "code_timeout_seconds": 10,
+  "question_timeout_seconds": 120,
+  "cleanup_timeout_seconds": 5,
+  "raw_records": 600,
+  "rerun_attempts": 0,
+  "reported_cost_usd": null,
+  "cost_note": "No billing export supplied; report provider tokens without estimating account charges.",
+  "source_sha256": {
+    "methods/rlm.py": "dbc2eb3c3f50e47fb1f4cf67c831b06256eee45ff3909716c2a326b92012f569",
+    "llm_client.py": "47df2a57393eeeae3ab3380722717bbf7d9cdfac7c965883d53c8fe3bd5dc69b",
+    "retriever.py": "8532b0a45749c808e22dd908f37469f7691741a52d3370ac3110e1402081b8ae",
+    "evaluate.py": "4f4e0b37f890e78c687178561b0cc4b2c3503f3ac1a8cb5795a038d130b13118",
+    "methods/rlm_runtime.py": "6caaa6e270dfc9d797083db7d04b7101c3abcd8bec8d1796d4c0f6cef7d073cb",
+    "methods/rlm_tracking.py": "b66d934da4edf422441909e54ec4ad5af8f51ab2b6886467c8d4489467009f6a"
+  },
+  "thinking_level": "minimal",
+  "temperature": 1.0,
+  "max_output_tokens": 512,
+  "final_reserve": 1024
+}
