@@ -28,12 +28,10 @@ class SharedTests(unittest.TestCase):
                 self.assertEqual(set(p), {"id", "title", "text"})
                 self.assertTrue(all(p.values()))
 
-    def test_stubs(self):
+    def test_method_contracts(self):
         for method in (iterative_rag, rlm):
             self.assertEqual(inspect.signature(method.answer_question),
                              inspect.signature(single_rag.answer_question))
-            with self.assertRaises(NotImplementedError):
-                method.answer_question("Question?", [])
 
     def test_retrieval(self):
         passages = json.loads((DATA / "sample.json").read_text())[0]["passages"]

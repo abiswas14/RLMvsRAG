@@ -5,7 +5,7 @@ Aalif Biswas, Brandon Nunez, Ifaz Howlader
 
 How does adding irrelevant passages affect multi-hop question answering when single-pass RAG, iterative RAG, and a recursive language model (RLM) share the same token budget?
 
-**Phase 2** provides a reproducible dataset builder, offline fixtures, BM25, scoring and a shared Gemini client. Single-pass RAG is implemented. Iterative RAG and RLM remain stubs. The proposal pilot used only five two-hop questions. Its implementation is absent here. This project varies candidate corpus noise. The number of tokens that actually reaches the model can differ by method.
+**Phase 2** provides a reproducible dataset builder, offline fixtures, BM25, scoring and a shared Gemini client. Single-pass and iterative RAG are implemented. The proposal pilot used only five two-hop questions. Its implementation is absent here. This project varies candidate corpus noise. The number of tokens that actually reaches the model can differ by method.
 
 ## Single-pass RAG results
 
@@ -39,7 +39,19 @@ Once the shared commit lands on main, start from updated main with `git switch -
 | `iterative-rag` | In `methods/iterative_rag.py`, reuse one BM25 index, generate follow-up queries from previous evidence, bound iterations and save budget for a final call. |
 | `rlm` | In `methods/rlm.py`, isolate Python execution, limit time and depth, and pass the same run to every child. Serialize model requests. Never expose keys, files or labels to generated code. |
 
-The iterative and recursive methods will be project adaptations of the cited work. The shared runner supports all three interfaces. Live experiments are pending.
+The shared runner supports all three interfaces. Iterative RAG completed all 600 evaluation instances. See [results](ITERATIVE_RAG_RESULTS.md), [summary](ITERATIVE_RAG_SUMMARY.md) and [offline analysis](results/iterative_rag_share/README.md).
+
+## Iterative RAG
+
+The original question starts a maximum of four BM25 searches on one index.
+Each adds up to two unseen passages. Gemini sees the accumulated evidence
+and returns a follow-up query or STOP. Repeated queries, exhausted passages
+and the final token reserve also end the search. The final prompt lists the
+top hit from each round before the second hits. If token counting rejects it,
+the method drops one passage from the end at a time down to one remaining hit.
+Only successful model responses contribute to passage exposure.
+
+Run the offline tests with `python -m unittest discover -s tests -p test_iterative_rag.py`.
 
 ## Generate the evaluation dataset
 
