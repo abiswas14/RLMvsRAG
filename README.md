@@ -5,7 +5,12 @@ Aalif Biswas, Brandon Nunez, Ifaz Howlader
 
 How does adding irrelevant passages affect multi-hop question answering when single-pass RAG, iterative RAG, and a recursive language model (RLM) share the same token budget?
 
-**Phase 2** provides a reproducible dataset builder, offline fixtures, BM25, scoring and a shared Gemini client. Single-pass RAG and RLM are implemented; iterative RAG remains a stub. The proposal pilot used only five two-hop questions. Its implementation is absent here. This project varies candidate corpus noise. The number of tokens that actually reaches the model can differ by method.
+**Phase 2** provides a reproducible dataset builder, offline fixtures, BM25, scoring and a shared Gemini client. Single-pass RAG, Iterative RAG and RLM are implemented. The proposal pilot used only five two-hop questions. Its implementation is absent here. This project varies candidate corpus noise. The number of tokens that actually reaches the model can differ by method.
+## Single-pass RAG results
+
+[Full results](SINGLE_RAG_RESULTS.md) · [Technical summary](SINGLE_RAG_SUMMARY.md) · [Sanitized ZIP](results/single_rag_share.zip) · [Reproduce offline](#reproduce-the-single-pass-results-offline)
+
+Across 600 instances, mean answer F1 fell from 64.43% at 5 distractors to 27.73% at 100. The paired 95% bootstrap interval for the decrease was 29.65 to 43.93 percentage points.
 
 ## Setup
 
@@ -35,7 +40,7 @@ Once the shared commit lands on main, start from updated main with `git switch -
 
 The iterative and recursive methods are project adaptations of the cited work. The shared runner supports all three interfaces; the RLM evaluation results are linked below.
 
-### RLM progress
+### RLM
 
 `methods/rlm.py` combines the QA entry point and `rlms==0.1.4` integration using
 one `GeminiRun` for root, child, and final calls under the 8,000-token budget.
@@ -52,6 +57,19 @@ Local scans, ID lists and model paraphrases do not count as source exposure; the
 Verify offline with `python -m unittest discover -s tests -p 'test_rlm*.py' -v`.
 Opt into Docker isolation checks with `RLM_DOCKER_TESTS=1` before that command;
 all model responses are mocked and no API key is needed.
+The shared runner supports all three interfaces. Iterative RAG completed all 600 evaluation instances. See [results](ITERATIVE_RAG_RESULTS.md), [summary](ITERATIVE_RAG_SUMMARY.md) and [offline analysis](results/iterative_rag_share/README.md).
+
+## Iterative RAG
+
+The original question starts a maximum of four BM25 searches on one index.
+Each adds up to two unseen passages. Gemini sees the accumulated evidence
+and returns a follow-up query or STOP. Repeated queries, exhausted passages
+and the final token reserve also end the search. The final prompt lists the
+top hit from each round before the second hits. If token counting rejects it,
+the method drops one passage from the end at a time down to one remaining hit.
+Only successful model responses contribute to passage exposure.
+
+Run the offline tests with `python -m unittest discover -s tests -p test_iterative_rag.py`.
 
 ## Generate the evaluation dataset
 
@@ -148,7 +166,7 @@ repeat request. Model, method, seed, code or dataset fingerprint mismatches
 require a different log. Review error records before adding `--retry-errors`,
 which appends new attempts only for errors. Successful and budget-exhausted
 instances remain terminal. Summaries use the latest attempt per selected instance.
-`answer` is the prediction, `num_calls` counts generation attempts and
+`answer` is the prediction, `num_calls` counts generation attempts within that invocation and
 `count_requests` records token-count requests. Worker startup is excluded from
 the method's reported latency.
 
@@ -180,7 +198,7 @@ Pass only the question string and ordered passages with string fields `id`, `tit
 
 Pass the IDs of **every passage whose content reaches the model** in each prompt, including excerpts, repeated text and recursive calls. Use an empty list for a prompt without passages. The client unions IDs from calls with responses. Local searches, programmatic scans, rejected prompts and mere ID lists do not count. Access measures exposure, not whether the model used the evidence.
 
-Required result fields are `answer` (string), `accessed_passages` (unique IDs), `total_tokens` (integer or null if unknown), `num_calls` (generation attempts including retries), `latency` (elapsed seconds), and `status` (`ok`, `budget_exhausted`, `error`). Preserve all extra fields, including settings, error type, known usage, overrun, count requests and per-attempt metadata.
+Required result fields are `answer` (string), `accessed_passages` (unique IDs), `total_tokens` (integer or null if unknown), `num_calls` (generation attempts including retries within that invocation), `latency` (elapsed seconds), and `status` (`ok`, `budget_exhausted`, `error`). Preserve all extra fields, including settings, error type, known usage, overrun, count requests and per-attempt metadata.
 
 ## Budget and errors
 
@@ -236,3 +254,15 @@ Also report normalized exact match, supporting-passage recall (fraction of gold 
 - [MuSiQue: Multihop Questions via Single-hop Question Composition](https://aclanthology.org/2022.tacl-1.31/)
 - [Interleaving Retrieval with Chain-of-Thought Reasoning for Knowledge-Intensive Multi-Step Questions](https://aclanthology.org/2023.acl-long.557/)
 - [Recursive Language Models](https://arxiv.org/abs/2512.24601)
+
+## Reproduce the single-pass results offline
+
+The [sanitized results](results/single_rag_share/) are included in this checkout. With the project environment active, run the following from the repository root.
+
+```bash
+python results/single_rag_share/analyze_single_rag.py
+```
+
+The archive includes the script, scored predictions and settings. The command verifies the prediction checksum and rebuilds the aggregate JSON and three CSV tables, including the paired bootstrap intervals. Add `--labels data/generated/labels.json` to independently rescore answers and evidence access using the frozen labels. Neither command calls Gemini.
+
+Use `all_generation_attempts` for comparisons including retries across invocations. The 600 final invocations recorded 628 attempts. Earlier failed invocations added 53 for a total of 681 (1.135 per instance). Token-count requests are separate. The package excludes evaluation labels and passages. Keep all predictions and scores outside the method environment.
