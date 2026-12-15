@@ -1,0 +1,9 @@
+{
+  "method": "iterative_rag",
+  "model": "gemini-3.5-flash-lite",
+  "seed": 42,
+  "split": "evaluation",
+  "code_sha256": "945cc10bcce07ce58ec7961325c50362806b338fad207c6e134bf2c68ccc6760",
+  "dataset_sha256": "30e662085f7c7ba9508b4db02e61401aaedf441ca3f366e85ddb3caaf58b9e2f",
+  "token_budget": 8000
+}
